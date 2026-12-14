@@ -1,0 +1,31 @@
+name: macOS build
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.20.0'
+          cache: npm
+      - run: npm ci
+      - run: npm run verify
+        env:
+          MAJLIS_CHECK_SANDBOX: 1
+      - if: github.event_name != 'pull_request'
+        run: npm run dmg
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Majlis-macOS
+          path: dist/*.dmg
+          if-no-files-found: error

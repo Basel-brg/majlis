@@ -1,0 +1,17 @@
+node_modules/
+out/
+dist/
+.DS_Store
+.env*
+*.log
+
+*.sqlite*
+*.dmg
+.env
+*.pem
+*.p12
+staging-shots/
+*telegram*orchestrator*.md
+*.db
+*.zip
+*.sqlite-*

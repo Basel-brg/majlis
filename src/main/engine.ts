@@ -1,0 +1,250 @@
+import { decode } from './events.ts'
+import { z } from 'zod'
+import { limitMessage } from './errors.ts'
+import { spawn, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import type { Choice, Id } from '../types'
+import {
+  DEFAULT_RUN_TIMEOUT_MS,
+  STATUS_TIMEOUT_MS,
+  MODELS_TIMEOUT_MS,
+  VERSION_TIMEOUT_MS,
+  DISCOVERY_CACHE_MS,
+  STDERR_TAIL_CHARS,
+} from '../limits.ts'
+export type { Id } from '../types'
+const home = homedir()
+const dirs = [
+  home + '/.npm-global/bin',
+  home + '/.local/bin',
+  '/opt/homebrew/bin',
+  '/usr/local/bin',
+  '/usr/bin',
+  '/bin',
+  '/usr/sbin',
+  '/sbin',
+]
+const env: NodeJS.ProcessEnv = {
+  PATH: dirs.join(':'),
+  HOME: home,
+  LANG: 'en_US.UTF-8',
+  TMPDIR: tmpdir(),
+  USER: process.env.USER,
+  SHELL: process.env.SHELL,
+}
+const overrides: Partial<Record<Id, string>> = {}
+let timeout = DEFAULT_RUN_TIMEOUT_MS
+export function setTimeoutSeconds(n: number) {
+  timeout = n * 1000
+}
+export function setBinary(id: Id, path: string) {
+  cache.delete(id)
+  overrides[id] = path
+}
+export async function auth(id: Id) {
+  cache.delete(id)
+  const tool = await discover(id)
+  let auth: 'yes' | 'no' | 'unknown' = 'unknown'
+  if (tool.bin) {
+    const flags = {
+      codex: ['login', 'status'],
+      claude: ['auth', 'status', '--json'],
+      agy: ['usage', '--json'],
+    }
+    try {
+      const { stdout, stderr } = await promisify(execFile)(tool.bin, flags[id], {
+        env,
+        timeout: STATUS_TIMEOUT_MS,
+        cwd: tmpdir(),
+      })
+      const result = stdout + stderr
+      if (id === 'claude')
+        auth = z.object({ loggedIn: z.boolean() }).parse(JSON.parse(stdout)).loggedIn ? 'yes' : 'no'
+      else if (id === 'codex') auth = /not logged in/i.test(result) ? 'no' : 'yes'
+      else {
+        const usage = z
+          .object({ status: z.string(), response: z.string().optional() })
+          .parse(JSON.parse(stdout))
+        auth = /authentication required|not logged in|unauthenticated/i.test(usage.response ?? '')
+          ? 'no'
+          : /^(success|ok|completed)$/i.test(usage.status)
+            ? 'yes'
+            : 'unknown'
+      }
+    } catch (e) {
+      if (
+        /not logged in|login required|authentication required|sign in|loggedIn"\s*:\s*false|unauthenticated/i.test(
+          e instanceof Error && 'stdout' in e && 'stderr' in e ? String(e.stdout) + String(e.stderr) : '',
+        )
+      )
+        auth = 'no'
+    }
+  }
+  return { ...tool, custom: !!overrides[id], auth }
+}
+const cache = new Map<Id, { expires: number; value: ReturnType<typeof findBinary> }>()
+export function discover(id: Id) {
+  const hit = cache.get(id)
+  if (hit && hit.expires > Date.now()) return hit.value
+  const value = findBinary(id)
+  cache.set(id, { expires: Date.now() + DISCOVERY_CACHE_MS, value })
+  return value
+}
+export async function availableGemini() {
+  const { bin } = await discover('agy')
+  if (!bin) return ''
+  try {
+    return (await promisify(execFile)(bin, ['models'], { env, timeout: MODELS_TIMEOUT_MS, cwd: tmpdir() }))
+      .stdout
+  } catch {
+    return ''
+  }
+}
+async function findBinary(id: Id) {
+  const custom = overrides[id]
+  for (const bin of custom ? [custom] : dirs.map((dir) => join(dir, id))) {
+    try {
+      const { stdout } = await promisify(execFile)(bin, ['--version'], {
+        env,
+        timeout: VERSION_TIMEOUT_MS,
+        cwd: tmpdir(),
+      })
+      const version = stdout.match(/\d+\.\d+\.\d+/)?.[0]
+      if (version) return { id, version, bin }
+    } catch {}
+  }
+  return { id, bin: '', version: '' }
+}
+const args = {
+  codex: [
+    'exec',
+    '--ignore-user-config',
+    '--disable',
+    'shell_tool',
+    '--disable',
+    'unified_exec',
+    '--ephemeral',
+    '--skip-git-repo-check',
+    '--sandbox',
+    'read-only',
+    '--json',
+    '-',
+  ],
+  claude: [
+    '-p',
+    '--tools',
+    '',
+    '--strict-mcp-config',
+    '--disable-slash-commands',
+    '--no-session-persistence',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+  ],
+  agy: [
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+    '--mode',
+    'default',
+    '--sandbox',
+    '--disable-slash-commands',
+  ],
+}
+export function argumentsFor(id: Id, { model, effort }: Choice) {
+  const flags: string[] = []
+  if (id === 'agy') flags.push('--model', model + '-' + effort)
+  else {
+    if (model !== 'auto') flags.push('--model', model)
+    if (effort !== 'auto') {
+      if (id === 'codex') flags.push('-c', 'model_reasoning_effort="' + effort + '"')
+      else flags.push('--effort', effort)
+    }
+  }
+  return id === 'codex' ? [...args.codex.slice(0, -1), ...flags, '-'] : [...args[id], ...flags]
+}
+export async function run(
+  id: Id,
+  question: string,
+  signal: AbortSignal,
+  update: (s: string) => void,
+  choice: Choice = id === 'agy'
+    ? { model: 'gemini-4-hydrogen', effort: 'medium' }
+    : { model: 'auto', effort: 'auto' },
+) {
+  const { bin } = await discover(id)
+  if (!bin) throw Error('تعذّر العثور على الأداة')
+  signal.throwIfAborted()
+  const cwd = await mkdtemp(join(tmpdir(), 'majlis-'))
+  try {
+    const p = spawn(bin, argumentsFor(id, choice), { cwd, env, detached: true, shell: false })
+    let answer = '',
+      error = '',
+      failed = false,
+      tokens = 0,
+      timed = false
+    const stop = () => {
+      if (p.pid)
+        try {
+          process.kill(-p.pid, 'SIGKILL')
+        } catch {}
+    }
+    const timer = setTimeout(() => {
+      timed = true
+      stop()
+    }, timeout)
+    signal.addEventListener('abort', stop, { once: true })
+    if (signal.aborted) stop()
+    try {
+      const exit = new Promise<number | null>((resolve, reject) => {
+        p.once('error', reject)
+        p.once('close', resolve)
+      })
+      p.stderr.on('data', (b) => (error = (error + b).slice(-STDERR_TAIL_CHARS)))
+      p.stdin.on('error', () => {})
+      const lines = createInterface({ input: p.stdout })
+      lines.on('line', (line) => {
+        const event = decode(id, line)
+        if (!event) return
+        const prev = answer
+        if (event.failure !== undefined) {
+          failed = true
+          error += event.failure
+        }
+        if (event.tokens !== undefined) tokens = event.tokens
+        if (event.text !== undefined) answer = event.append ? answer + event.text : event.text
+        if (answer && prev !== answer && !failed) update(answer)
+      })
+      p.stdin.end(
+        id === 'agy'
+          ? JSON.stringify({ event: 'user', message: { content: question } }) + '\n'
+          : question + '\n',
+      )
+      const code = await exit
+      lines.close()
+      if (signal.aborted) throw Error('توقف الطلب')
+      if (timed) throw Error('انتهت مهلة الرد')
+      if (code !== 0 || failed || !answer) {
+        const limited = limitMessage(id, error)
+        if (limited) throw Error(limited)
+        if (/authenticat|login|log in|sign in|unauthorized|401/i.test(error))
+          throw Error('يلزم تسجيل الدخول من الطرفية')
+        if (/model|effort|unsupported|reasoning/i.test(error))
+          throw Error('تحقق من إتاحة الموديل ومستوى التفكير لحسابك')
+        throw Error('تعذّر إكمال الرد (' + code + ')')
+      }
+      return { answer, tokens }
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', stop)
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+}
