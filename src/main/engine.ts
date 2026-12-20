@@ -9,7 +9,7 @@ import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import type { Choice, Id, ImageMime } from '../types'
+import type { Choice, Id, ImageMime, UsageMap } from '../types'
 import {
   DEFAULT_RUN_TIMEOUT_MS,
   STATUS_TIMEOUT_MS,
@@ -105,6 +105,96 @@ export async function availableGemini() {
   } catch {
     return ''
   }
+}
+const USAGE_CACHE_MS = 60_000
+const agyBucketSchema = z.object({
+  window: z.string(),
+  remaining_fraction: z.number().min(0).max(1),
+  reset_time: z.string().optional(),
+  description: z.string().optional(),
+})
+const agyUsageSchema = z.object({
+  command: z
+    .object({
+      data: z
+        .object({
+          groups: z.array(
+            z.object({
+              name: z.string(),
+              buckets: z.array(agyBucketSchema),
+            }),
+          ),
+        })
+        .optional(),
+    })
+    .optional(),
+})
+let usageCache: { expires: number; value: UsageMap } | undefined
+export async function fetchUsage(): Promise<UsageMap> {
+  if (usageCache && usageCache.expires > Date.now()) return usageCache.value
+  const now = Date.now()
+  const out: UsageMap = {
+    codex: {
+      available: false,
+      note: tr(
+        'أداة Codex CLI لا توفر أمرًا لقراءة نسبة الحصة المتبقية تلقائيًا (اكتب /status في الطرفية).',
+        'Codex CLI does not expose a headless quota command (run /status in terminal).',
+      ),
+      updatedAt: now,
+    },
+    claude: {
+      available: false,
+      note: tr(
+        'أداة Claude Code لا توفر أمرًا لقراءة نسبة الحصة المتبقية تلقائيًا (اكتب /usage في الطرفية).',
+        'Claude Code does not expose a headless quota command (run /usage in terminal).',
+      ),
+      updatedAt: now,
+    },
+    agy: {
+      available: false,
+      note: tr('تعذّر قراءة حصة Gemini حاليًا.', 'Could not read Gemini quota right now.'),
+      updatedAt: now,
+    },
+  }
+  const { bin } = await discover('agy')
+  if (bin) {
+    try {
+      const { stdout } = await promisify(execFile)(bin, ['usage', '--json'], {
+        env,
+        timeout: STATUS_TIMEOUT_MS,
+        cwd: tmpdir(),
+      })
+      const parsed = agyUsageSchema.parse(JSON.parse(stdout))
+      const groups = parsed.command?.data?.groups ?? []
+      const geminiGroup = groups.find((g) => /gemini/i.test(g.name)) ?? groups[0]
+      if (geminiGroup) {
+        const b5h = geminiGroup.buckets.find((b) => b.window === '5h')
+        const bWeek = geminiGroup.buckets.find((b) => b.window === 'weekly')
+        if (b5h || bWeek) {
+          out.agy = {
+            available: true,
+            fiveHour: b5h
+              ? {
+                  remainingPct: Math.round(b5h.remaining_fraction * 100),
+                  resetAt: b5h.reset_time,
+                  description: b5h.description,
+                }
+              : undefined,
+            weekly: bWeek
+              ? {
+                  remainingPct: Math.round(bWeek.remaining_fraction * 100),
+                  resetAt: bWeek.reset_time,
+                  description: bWeek.description,
+                }
+              : undefined,
+            updatedAt: now,
+          }
+        }
+      }
+    } catch {}
+  }
+  usageCache = { expires: now + USAGE_CACHE_MS, value: out }
+  return out
 }
 async function findBinary(id: Id) {
   const custom = overrides[id]

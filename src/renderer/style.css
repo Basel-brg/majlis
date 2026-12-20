@@ -1286,12 +1286,14 @@ aside > button:hover,
   flex-wrap: wrap;
 }
 .participant-pill {
+  position: relative;
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--control);
   border: 1px solid var(--b);
+  cursor: default;
 }
 .participant-pill .provider {
   font-size: 13px !important;
@@ -2205,16 +2207,78 @@ aside > button:hover,
 
 /* Session Status Dot & Total Tokens Badge */
 .session-dot {
+  display: inline-block;
   width: 7px;
   height: 7px;
+  min-width: 7px;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
-  flex-shrink: 0;
-  margin-inline-end: 5px;
+  flex: 0 0 auto;
+  margin-inline-end: 6px;
   background: color-mix(in srgb, var(--muted) 42%, transparent);
 }
-.session-dot.active {
+.session-dot.session-live {
   background: var(--m);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--m) 22%, transparent);
+}
+.quota-popover {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-start: 0;
+  z-index: 40;
+  width: 245px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--b);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: start;
+}
+.quota-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.quota-head small,
+.quota-meta,
+.quota-reset,
+.quota-note {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.quota-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.quota-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.quota-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.quota-track {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 22%, transparent);
+  overflow: hidden;
+}
+.quota-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--m);
 }
 .tokens-badge {
   display: inline-flex;
@@ -2398,9 +2462,17 @@ aside > button:hover,
   color: var(--day-text);
   border-color: var(--day-accent);
 }
-[data-theme='light'] .session-dot.active {
+[data-theme='light'] .session-dot.session-live {
   background: var(--day-accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--day-accent) 22%, transparent);
+}
+[data-theme='light'] .quota-popover {
+  background: var(--day-card);
+  border-color: var(--day-line);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
+}
+[data-theme='light'] .quota-fill {
+  background: var(--day-accent);
 }
 [data-theme='light'] :is(.image-thumb, .bubble-image-chip) {
   background: var(--day-panel);

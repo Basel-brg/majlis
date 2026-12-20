@@ -15,6 +15,7 @@ import type {
   Reply,
   SkillInfo,
   Snapshot,
+  UsageMap,
 } from '../types'
 import { textDir } from '../direction.ts'
 import {
@@ -610,6 +611,17 @@ export function GroupChat({
   const [rolesOpen, setRolesOpen] = useState(false)
   const [pinsExpanded, setPinsExpanded] = useState(false)
   const [specSaved, setSpecSaved] = useState(false)
+  const [usage, setUsage] = useState<UsageMap>()
+  const [hoveredAgent, setHoveredAgent] = useState<Id>()
+  const loadUsage = useCallback(() => {
+    void api
+      .usage()
+      .then(setUsage)
+      .catch(() => {})
+  }, [api])
+  useEffect(() => {
+    if (!busy) loadUsage()
+  }, [busy, loadUsage])
   const [exportingSpec, setExportingSpec] = useState(false)
   const [applyingPreset, setApplyingPreset] = useState(false)
   const [dragActive, setDragActive] = useState(false)
@@ -1036,10 +1048,36 @@ export function GroupChat({
               const sessionLabel = hasSession
                 ? tr('جلسة مستمرة', 'Persistent session active')
                 : tr('جلسة جديدة', 'New session')
+              const info = usage?.[id]
+              const choice = config.choices[id]
+              const agentTokens = chat.turns.reduce(
+                (sum, t) =>
+                  sum + t.stages.flat().reduce((s, r) => s + (r.id === id ? (r.tokens ?? 0) : 0), 0),
+                0,
+              )
+              const formatReset = (iso?: string) => {
+                if (!iso) return ''
+                const d = new Date(iso)
+                if (Number.isNaN(d.getTime())) return ''
+                return d.toLocaleString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              }
               return (
-                <span key={id} className={`participant-pill pill-${id}`}>
+                <span
+                  key={id}
+                  className={`participant-pill pill-${id}`}
+                  onMouseEnter={() => {
+                    setHoveredAgent(id)
+                    loadUsage()
+                  }}
+                  onMouseLeave={() => setHoveredAgent((cur) => (cur === id ? undefined : cur))}
+                >
                   <span
-                    className={hasSession ? 'session-dot active' : 'session-dot'}
+                    className={hasSession ? 'session-dot session-live' : 'session-dot'}
                     title={sessionLabel}
                     aria-label={sessionLabel}
                   />
@@ -1048,6 +1086,65 @@ export function GroupChat({
                     <span className="role-tag" dir={textDir(role)} title={role}>
                       {role}
                     </span>
+                  )}
+                  {hoveredAgent === id && (
+                    <div className="quota-popover" role="tooltip">
+                      <div className="quota-head">
+                        <strong>{names[id]}</strong>
+                        <small>{sessionLabel}</small>
+                      </div>
+                      <small className="quota-meta">
+                        {modelName(choice.model)}
+                        {choice.effort !== 'auto' ? ` · ${choice.effort}` : ''}
+                        {agentTokens > 0 ? ` · ~${agentTokens.toLocaleString()} tokens` : ''}
+                      </small>
+                      {info?.available ? (
+                        <div className="quota-bars">
+                          {info.fiveHour && (
+                            <div className="quota-row">
+                              <div className="quota-label">
+                                <span>{tr('حد الـ 5 ساعات', '5-hour limit')}</span>
+                                <strong>{info.fiveHour.remainingPct}%</strong>
+                              </div>
+                              <div className="quota-track">
+                                <div
+                                  className="quota-fill"
+                                  style={{ width: `${info.fiveHour.remainingPct}%` }}
+                                />
+                              </div>
+                              {info.fiveHour.resetAt && (
+                                <small className="quota-reset">
+                                  {tr('يتجدد:', 'Resets:')} {formatReset(info.fiveHour.resetAt)}
+                                </small>
+                              )}
+                            </div>
+                          )}
+                          {info.weekly && (
+                            <div className="quota-row">
+                              <div className="quota-label">
+                                <span>{tr('الحد الأسبوعي', 'Weekly limit')}</span>
+                                <strong>{info.weekly.remainingPct}%</strong>
+                              </div>
+                              <div className="quota-track">
+                                <div
+                                  className="quota-fill"
+                                  style={{ width: `${info.weekly.remainingPct}%` }}
+                                />
+                              </div>
+                              {info.weekly.resetAt && (
+                                <small className="quota-reset">
+                                  {tr('يتجدد:', 'Resets:')} {formatReset(info.weekly.resetAt)}
+                                </small>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <small className="quota-note">
+                          {info?.note ?? tr('جارٍ فحص الحصة…', 'Checking quota…')}
+                        </small>
+                      )}
+                    </div>
                   )}
                 </span>
               )

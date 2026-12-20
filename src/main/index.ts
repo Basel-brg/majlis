@@ -5,7 +5,7 @@ import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join, basename } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { discover } from './engine'
+import { discover, fetchUsage } from './engine'
 import { ids, type Id, type Chat, type GroupRoles } from '../types'
 import { configSchema, member, models } from './catalog'
 import { session, lastOf } from './session'
@@ -112,9 +112,16 @@ app
           throw Error(tr('هناك عملية قيد التشغيل', 'An operation is already in progress'))
         try {
           if (
-            ['init', 'list', 'pick', 'decisions', 'listSkills', 'pickLooseFiles', 'pickImages'].includes(
-              channel,
-            )
+            [
+              'init',
+              'list',
+              'pick',
+              'decisions',
+              'listSkills',
+              'pickLooseFiles',
+              'pickImages',
+              'usage',
+            ].includes(channel)
           )
             z.undefined().parse(arg)
           return await fn(arg)
@@ -211,6 +218,7 @@ app
       return imageStore.stageFiles(picked.filePaths.slice(0, MAX_IMAGES_PER_MESSAGE))
     })
     handle('listSkills', () => listLocalSkills())
+    handle('usage', () => fetchUsage())
     handle('loadSkill', async (arg) => {
       const requested = z.string().min(1).max(4096).optional().parse(arg)
       if (requested === undefined) {

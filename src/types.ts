@@ -10,6 +10,15 @@ export type Config = {
 }
 export type Catalog = Record<Id, Record<string, string[]>>
 export type Tool = { id: Id; version: string }
+export type QuotaWindow = { remainingPct: number; resetAt?: string; description?: string }
+export type AgentUsage = {
+  available: boolean
+  fiveHour?: QuotaWindow
+  weekly?: QuotaWindow
+  note?: string
+  updatedAt: number
+}
+export type UsageMap = Partial<Record<Id, AgentUsage>>
 export type Reply = {
   id: Id
   answer: string
@@ -119,6 +128,7 @@ export interface Bridge extends ProjectAPI, Extras {
   getFilePath(file: File): string
   listSkills(): Promise<SkillInfo[]>
   loadSkill(path?: string): Promise<GroupSkill | null>
+  usage(): Promise<UsageMap>
   /** Subscribes to council state updates; returns the unsubscribe function. */
   listen(cb: (s: State) => void): () => void
 }

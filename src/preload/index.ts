@@ -39,6 +39,7 @@ const bridge: Bridge = {
   getFilePath: (file) => webUtils.getPathForFile(file),
   listSkills: () => ipc.invoke('listSkills'),
   loadSkill: (path) => ipc.invoke('loadSkill', path),
+  usage: () => ipc.invoke('usage'),
   listen: (cb) => {
     const handler = (_: Electron.IpcRendererEvent, state: Parameters<typeof cb>[0]) => cb(state)
     ipc.on('state', handler)
