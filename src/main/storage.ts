@@ -1,15 +1,16 @@
 import { DatabaseSync } from 'node:sqlite'
 import { chmodSync } from 'node:fs'
 import { QueryBuilder } from 'drizzle-orm/sqlite-core'
-import { desc, eq } from 'drizzle-orm'
+import { desc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { chats, prefs, migrate, transaction } from './database.ts'
-import { readJson, chatSchema, sideSchema, location, decisionSchema } from './schemas.ts'
+import { readJson, chatSchema, chatKindSchema, sideSchema, location, decisionSchema } from './schemas.ts'
 import { configSchema, defaults, member } from './catalog.ts'
 import { diagnose } from './diagnostics.ts'
-import type { Chat, Match } from '../types'
+import type { Chat, Entry, Match } from '../types'
 const query = new QueryBuilder()
 const entry = z.object({ id: z.string().uuid(), title: z.string(), updated: z.number() })
+const listEntry = entry.extend({ kind: chatKindSchema.nullable().optional() })
 const result = entry.extend({
   turn: z.number(),
   stage: z.number(),
@@ -29,11 +30,24 @@ export function openStore(path: string) {
     throw error
   }
   const recent = query
-    .select({ id: chats.id, title: chats.title, updated: chats.updated })
+    .select({
+      id: chats.id,
+      title: chats.title,
+      updated: chats.updated,
+      kind: sql<
+        string | null
+      >`CASE WHEN json_valid(${chats.data}) THEN json_extract(${chats.data}, '$.kind') ELSE NULL END`.as(
+        'kind',
+      ),
+    })
     .from(chats)
     .orderBy(desc(chats.updated))
     .toSQL()
-  const list = () => entry.array().parse(db.prepare(recent.sql).all())
+  const list = (): Entry[] =>
+    listEntry
+      .array()
+      .parse(db.prepare(recent.sql).all())
+      .map(({ kind, ...rest }) => (kind ? { ...rest, kind } : rest))
   const byId = query.select({ data: chats.data }).from(chats).where(eq(chats.id, '')).toSQL()
   function load(id: string): Chat {
     const chat = readJson(chatSchema, db.prepare(byId.sql).get(id)?.data)

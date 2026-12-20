@@ -1,14 +1,39 @@
-import type { Turn, Id } from '../types'
+import type { Chat, Turn, Id } from '../types'
 import { textDir } from '../direction.ts'
 import { tr, names, Brand } from './ui'
+
+type ParsedRef = { turn?: number; stage: number; id: string }
+
+function parseRef(key: string): ParsedRef | undefined {
+  const parts = key.split(':')
+  if (parts.length === 3) {
+    const turn = Number(parts[0])
+    const stage = Number(parts[1])
+    const id = parts[2]
+    if (!Number.isInteger(turn) || !Number.isInteger(stage) || !id) return undefined
+    return { turn, stage, id }
+  }
+  if (parts.length === 2) {
+    const stage = Number(parts[0])
+    const id = parts[1]
+    if (!Number.isInteger(stage) || !id) return undefined
+    return { stage, id }
+  }
+  return undefined
+}
+
 export function AgreementMap({
   t,
+  chat,
   view,
   focus,
+  onJump,
 }: {
   t: Turn
+  chat?: Chat
   view: (n: number) => void
   focus: (key: string) => void
+  onJump?: (ref: string) => void
 }) {
   if (!t.judge) return null
   const brand = (id: Id) => <Brand id={id} />
@@ -18,11 +43,17 @@ export function AgreementMap({
     split: tr('⇄ خلاف', '⇄ Disagreement'),
     unknown: tr('غير محسوم', 'Unresolved'),
   }
-  const report = t?.report
+  const report = t.report
   const refReply = (key: string) => {
-    const [stage, id] = key.split(':')
-    return t?.stages[Number(stage)]?.find((r) => r.id === id)
+    const parsed = parseRef(key)
+    if (!parsed) return undefined
+    const targetTurn = parsed.turn !== undefined ? chat?.turns[parsed.turn] : t
+    return targetTurn?.stages[parsed.stage]?.find((r) => r.id === parsed.id)
   }
+  const activeIds: Id[] = chat
+    ? Array.from(new Set([...t.config.active, ...chat.turns.flatMap((turn) => turn.config.active)]))
+    : t.config.active
+  const hasIncomplete = (chat ? chat.turns : [t]).some((turn) => turn.stages.flat().some((r) => r.error))
   return (
     <article className="map">
       <small>
@@ -42,7 +73,7 @@ export function AgreementMap({
           </div>
         </div>
       )}
-      {t.stages.flat().some((r) => r.error) && (
+      {hasIncomplete && (
         <p className="err">
           {tr(
             'تشمل المقارنة الردود المكتملة فقط. لم تكتمل بعض الطلبات.',
@@ -58,7 +89,7 @@ export function AgreementMap({
               <tr>
                 <th>{tr('الموضوع', 'Topic')}</th>
                 <th>{tr('الحالة', 'Status')}</th>
-                {t.config.active.map((id) => (
+                {activeIds.map((id) => (
                   <th key={id}>{brand(id)}</th>
                 ))}
               </tr>
@@ -68,7 +99,7 @@ export function AgreementMap({
                 <tr key={f.topic + ':' + i}>
                   <td>{f.topic}</td>
                   <td className={f.status}>{status[f.status]}</td>
-                  {t.config.active.map((id) => {
+                  {activeIds.map((id) => {
                     const ref = f.refs.find((x) => refReply(x.ref)?.id === id)
                     return (
                       <td key={id}>
@@ -77,8 +108,13 @@ export function AgreementMap({
                             className="link"
                             title={tr('عرض الرد الأصلي', 'View original answer')}
                             onClick={() => {
-                              view(Number(ref.ref.split(':')[0]))
-                              focus(ref.ref)
+                              if (onJump) {
+                                onJump(ref.ref)
+                              } else {
+                                const parsed = parseRef(ref.ref)
+                                view(parsed ? parsed.stage : Number(ref.ref.split(':')[0]))
+                                focus(ref.ref)
+                              }
                             }}
                           >
                             {ref.stance} ↗
@@ -95,9 +131,9 @@ export function AgreementMap({
           </table>
           <div className="decision">
             <b>{tr('توصية المجلس', 'Recommendation')}</b>
-            <div>{report.recommendation}</div>
+            <div dir={textDir(report.recommendation)}>{report.recommendation}</div>
             <small>{tr('أقوى اعتراض', 'Strongest objection')}</small>
-            <div>{report.objection}</div>
+            <div dir={textDir(report.objection)}>{report.objection}</div>
           </div>
         </>
       )}

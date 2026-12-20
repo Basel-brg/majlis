@@ -1,10 +1,26 @@
 import { CouncilSetup, getModes } from './CouncilSetup'
 import { textDir } from '../direction.ts'
 import { AgreementMap } from './AgreementMap'
+import { GroupChat } from './GroupChat'
 import { Templates, getTemplates } from './Templates'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Bridge, Chat, Id, Config, Entry, Reply } from '../types'
+import type {
+  Bridge,
+  Chat,
+  ChatKind,
+  Config,
+  Entry,
+  GroupMode,
+  GroupOrder,
+  GroupRoles,
+  GroupSkill,
+  Id,
+  PinnedMessage,
+  Quote,
+  Reply,
+  Snapshot,
+} from '../types'
 import './style.css'
 import ProjectPanel, { errorText, type Selection } from './ProjectPanel'
 import type { Review } from '../types'
@@ -20,7 +36,7 @@ import { Brand, Logo, StyledText, tr, applyPrefs, Copy } from './ui'
 import { Extras, type Overlay } from './Extras'
 import type { Match, Preferences } from '../types'
 import { MAX_MESSAGE_CHARS } from '../limits.ts'
-const blank = (): Chat => ({ id: '', title: '', turns: [] })
+const blank = (kind: ChatKind = 'council'): Chat => ({ id: '', title: '', kind, turns: [] })
 const brand = (id: Id) => <Brand id={id} />
 const modelName = (m: string) =>
   m === 'auto' ? tr('تلقائي', 'Automatic') : m.replace('gemini-4-', 'Gemini 4 ')
@@ -41,9 +57,10 @@ function App() {
   }
 
   const [selection, save] = useState<Selection>(),
+    [looseSnap, setLooseSnap] = useState<Snapshot>(),
     [panel, open] = useState<'files' | 'plan' | 'diff'>(),
     [reviews, update] = useState<Review[]>([])
-  const snap = selection?.snapshot
+  const snap = looseSnap ?? selection?.snapshot
   const attachment = snap
     ? { key: snap.key, paths: snap.files.map((f) => f.path), digest: snap.digest }
     : undefined
@@ -51,6 +68,13 @@ function App() {
     [config, setConfig] = useState<Config>(),
     [list, setList] = useState<Entry[]>([])
   const [chat, setChat] = useState<Chat>(blank),
+    [chatKind, setChatKind] = useState<ChatKind>('council'),
+    [groupOrder, setGroupOrder] = useState<GroupOrder>('rotate'),
+    [groupMode, setGroupMode] = useState<GroupMode>('sequential'),
+    [groupRoles, setGroupRoles] = useState<GroupRoles>({}),
+    [groupSkill, setGroupSkill] = useState<GroupSkill | undefined>(undefined),
+    [quote, setQuote] = useState<Quote | undefined>(undefined),
+    [groupFocusKey, setGroupFocusKey] = useState(''),
     [busy, setBusy] = useState(false),
     [settings, setup] = useState(true)
   const [index, choose] = useState(0),
@@ -74,9 +98,17 @@ function App() {
     )
       setConfig(last)
     save(undefined)
+    setLooseSnap(undefined)
     update([])
     reload((v) => v + 1)
     setChat(c)
+    setChatKind(c.kind === 'group' ? 'group' : 'council')
+    setGroupOrder(c.groupOrder ?? 'rotate')
+    setGroupMode(c.groupMode ?? 'sequential')
+    setGroupRoles(c.groupRoles ?? {})
+    setGroupSkill(c.skill)
+    setQuote(undefined)
+    setGroupFocusKey('')
     choose(Math.max(0, c.turns.length - 1))
     focus('')
     view(0)
@@ -111,9 +143,14 @@ function App() {
       const t = c.turns.at(-1)
       if (!t) return
       setChat(c)
+      setChatKind(c.kind === 'group' ? 'group' : 'council')
+      if (c.groupOrder) setGroupOrder(c.groupOrder)
+      if (c.groupMode) setGroupMode(c.groupMode)
+      if (c.groupRoles) setGroupRoles(c.groupRoles)
+      if (c.skill) setGroupSkill(c.skill)
       choose(c.turns.length - 1)
       setBusy(running)
-      view(t.judge ? -1 : Math.max(0, t.stages.length - 1))
+      if (c.kind !== 'group') view(t.judge ? -1 : Math.max(0, t.stages.length - 1))
       if (!running)
         api
           .list()
@@ -205,12 +242,62 @@ function App() {
       setBusy(false)
     }
   }
+  const isGroup = chat.kind === 'group' || (!chat.id && !chat.turns.length && chatKind === 'group')
+  const switchNewKind = (kind: ChatKind) => {
+    setChatKind(kind)
+    setChat((prev) => ({ ...prev, kind }))
+    setQuote(undefined)
+    if (kind === 'council') setGroupSkill(undefined)
+  }
+  const newChatSwitcher = (
+    <div className="kind-switch" role="tablist" aria-label={tr('نوع المحادثة', 'Conversation type')}>
+      <button
+        role="tab"
+        aria-selected={!isGroup}
+        className={!isGroup ? 'active' : ''}
+        onClick={() => switchNewKind('council')}
+      >
+        {tr('مجلس', 'Council')}
+      </button>
+      <button
+        role="tab"
+        aria-selected={isGroup}
+        className={isGroup ? 'active' : ''}
+        onClick={() => switchNewKind('group')}
+      >
+        {tr('قروب', 'Group')}
+      </button>
+    </div>
+  )
   function send() {
     if (!draft.trim() || busy || !config?.active.length) return
     command(async () => {
-      await api.send(chat.id, draft, c, attachment, chat.temporary)
+      if (isGroup) {
+        await api.send(chat.id, draft, c, attachment, chat.temporary, {
+          kind: 'group',
+          groupOrder,
+          groupMode,
+          groupRoles,
+          skill: groupSkill,
+          clearSkill: Boolean(chat.id && chat.skill && !groupSkill),
+          quote,
+        })
+        setQuote(undefined)
+      } else {
+        await api.send(chat.id, draft, c, attachment, chat.temporary)
+      }
       edit('')
     })
+  }
+  const deleteChat = async () => {
+    try {
+      if (await api.privacy({ op: 'chat', id: chat.id })) {
+        show(blank(isGroup ? 'group' : 'council'))
+        setList(await api.list())
+      }
+    } catch (e) {
+      error(errorText(e))
+    }
   }
   const action = (op: 'summary' | 'retry' | 'debate', id?: Id) =>
     command(() => api.action(op, chat.id, id, attachment))
@@ -228,7 +315,11 @@ function App() {
       show(target)
       choose(n)
       view(stage)
-      if (source) focus(stage + ':' + source)
+      if (target.kind === 'group') {
+        setGroupFocusKey(source ? `${n}:${stage}:${source}` : `${n}:user`)
+      } else if (source) {
+        focus(stage + ':' + source)
+      }
       error('')
     } catch (e) {
       error(errorText(e))
@@ -240,6 +331,28 @@ function App() {
     } catch (e) {
       error(errorText(e))
     }
+  }
+  const exportSpec = async (): Promise<boolean> => {
+    if (!chat.id) return false
+    try {
+      return await api.exportSpec(chat.id)
+    } catch (e) {
+      error(errorText(e))
+      return false
+    }
+  }
+  const togglePin = async (item: PinnedMessage) => {
+    if (!chat.id) return
+    try {
+      const pins = await api.pin(chat.id, item)
+      setChat((prev) => (prev.id === chat.id ? { ...prev, pins } : prev))
+    } catch (e) {
+      error(errorText(e))
+    }
+  }
+  const clearSnapshot = () => {
+    setLooseSnap(undefined)
+    save((prev) => (prev ? { project: prev.project } : undefined))
   }
   return (
     <>
@@ -269,7 +382,14 @@ function App() {
           }}
           share={async (q, chosen) => {
             focus('')
-            await api.send(chat.id, q, chosen, undefined, chat.temporary)
+            await api.send(
+              chat.id,
+              q,
+              chosen,
+              undefined,
+              chat.temporary,
+              isGroup ? { kind: 'group', groupOrder, groupMode, groupRoles, skill: groupSkill } : undefined,
+            )
             display(undefined)
           }}
         />
@@ -286,7 +406,10 @@ function App() {
           models={info.models}
           tools={info.tools}
           selection={selection}
-          save={save}
+          save={(v) => {
+            setLooseSnap(undefined)
+            save(v)
+          }}
           reviews={reviews}
           update={(r) => update((prev) => [r, ...prev.filter((x) => x.key !== r.key)])}
         />
@@ -296,9 +419,14 @@ function App() {
         <h2>
           <Logo /> {tr('مجلس الموديلات', 'Majlis')}
         </h2>
-        <button disabled={busy || !c.active.length} onClick={() => show(blank())}>
-          {tr('＋ مجلس جديد', '＋ New council')}
-        </button>
+        <div className="new-chat-row">
+          <button disabled={busy || !c.active.length} onClick={() => show(blank('council'))}>
+            {tr('＋ مجلس', '＋ Council')}
+          </button>
+          <button disabled={busy || !c.active.length} onClick={() => show(blank('group'))}>
+            {tr('＋ قروب', '＋ Group')}
+          </button>
+        </div>
         <input
           className="search"
           type="search"
@@ -348,7 +476,14 @@ function App() {
                   }
                 }}
               >
-                {s.title}
+                <span className="history-title">
+                  {s.kind === 'group' && (
+                    <span className="kind-badge" title={tr('محادثة قروب', 'Group chat')}>
+                      {tr('قروب', 'Group')}
+                    </span>
+                  )}
+                  <span className="history-text">{s.title}</span>
+                </span>
                 <small>
                   {new Date(s.updated).toLocaleString(prefs.language, {
                     dateStyle: 'short',
@@ -392,6 +527,45 @@ function App() {
               setup(false)
             }}
             error={error}
+          />
+        ) : isGroup ? (
+          <GroupChat
+            api={api}
+            chat={chat}
+            config={c}
+            groupOrder={groupOrder}
+            onGroupOrderChange={setGroupOrder}
+            groupMode={groupMode}
+            onGroupModeChange={setGroupMode}
+            groupRoles={groupRoles}
+            onGroupRolesChange={setGroupRoles}
+            skill={groupSkill}
+            onSkillChange={setGroupSkill}
+            quote={quote}
+            onQuoteChange={setQuote}
+            draft={draft}
+            onDraftChange={edit}
+            busy={busy}
+            now={now}
+            snap={snap}
+            focusKey={groupFocusKey}
+            newChatSwitcher={newChatSwitcher}
+            onOpenFiles={() => open('files')}
+            onOpenSettings={openSettings}
+            onOpenPlan={() => open('plan')}
+            onOpenSaveDecision={() => display({ page: 'save' })}
+            onDeleteChat={() => void deleteChat()}
+            onExportChat={() => void exportChat()}
+            onExportSpec={exportSpec}
+            onToggleTemporary={(temporary) => setChat({ ...chat, temporary })}
+            onSend={send}
+            onDiscuss={() => action('debate')}
+            onSummarize={() => action('summary')}
+            onRetry={(id) => action('retry', id)}
+            onPin={(item) => void togglePin(item)}
+            onAttachSnapshot={(next) => setLooseSnap(next)}
+            onClearSnapshot={clearSnapshot}
+            onError={error}
           />
         ) : (
           <>
@@ -448,19 +622,7 @@ function App() {
                   </button>
                 )}
                 {!chat.temporary && (
-                  <button
-                    disabled={busy}
-                    onClick={async () => {
-                      try {
-                        if (await api.privacy({ op: 'chat', id: chat.id })) {
-                          show(blank())
-                          setList(await api.list())
-                        }
-                      } catch (e) {
-                        error(errorText(e))
-                      }
-                    }}
-                  >
+                  <button disabled={busy} onClick={() => void deleteChat()}>
                     {tr('حذف', 'Delete')}
                   </button>
                 )}
@@ -470,14 +632,17 @@ function App() {
               </div>
             )}
             {!t && (
-              <label className="temporary">
-                <input
-                  type="checkbox"
-                  checked={!!chat.temporary}
-                  onChange={(e) => setChat({ ...chat, temporary: e.target.checked })}
-                />
-                {tr(' مجلس مؤقت', ' Temporary council')}
-              </label>
+              <div className="new-chat-bar">
+                {newChatSwitcher}
+                <label className="temporary">
+                  <input
+                    type="checkbox"
+                    checked={!!chat.temporary}
+                    onChange={(e) => setChat({ ...chat, temporary: e.target.checked })}
+                  />
+                  {tr(' مجلس مؤقت', ' Temporary council')}
+                </label>
+              </div>
             )}
             {chat.temporary && (
               <small>

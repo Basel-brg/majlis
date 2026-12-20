@@ -3,7 +3,18 @@ import assert from 'node:assert/strict'
 import { mkdtemp, writeFile, readFile, symlink, rm, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { git, inspect, snapshot, baseFor, prepare, decide, verify, edits } from '../src/main/project.ts'
+import {
+  git,
+  inspect,
+  snapshot,
+  looseSnapshot,
+  baseFor,
+  prepare,
+  decide,
+  verify,
+  edits,
+} from '../src/main/project.ts'
+import { MAX_ATTACHMENT_FILE_BYTES, MAX_ATTACHMENT_TOTAL_BYTES } from '../src/limits.ts'
 async function sample(t) {
   const temp = await mkdtemp(join(tmpdir(), 'majlis-fixture-'))
   t.after(() => rm(temp, { recursive: true, force: true }))
@@ -107,5 +118,89 @@ console.log('checked')`,
     const c = await runTests(r, git, new AbortController().signal)
     assert.equal(c.status, 'pass', JSON.stringify(c))
     assert.match(c.log, /checked/)
+  },
+)
+test('looseSnapshot reads UTF-8 files, deduplicates basenames, and enforces security and size limits', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'majlis-loose-'))
+  t.after(() => rm(temp, { recursive: true, force: true }))
+  const dirA = join(temp, 'a')
+  const dirB = join(temp, 'b')
+  const dirC = join(temp, 'c')
+  await Promise.all([mkdir(dirA), mkdir(dirB), mkdir(dirC)])
+  const f1 = join(dirA, 'note.txt')
+  const f2 = join(dirB, 'note.txt')
+  const f3 = join(dirC, 'note.txt')
+  const m1 = join(dirA, 'Makefile')
+  const m2 = join(dirB, 'Makefile')
+  await writeFile(f1, 'first note')
+  await writeFile(f2, 'second note')
+  await writeFile(f3, 'third note')
+  await writeFile(m1, 'all:')
+  await writeFile(m2, 'test:')
+
+  const snap = await looseSnapshot([f1, f2, f3, m1, m2])
+  assert.equal(snap.root, '')
+  assert.match(snap.key, /^[0-9a-f-]{36}$/)
+  assert.match(snap.digest, /^[0-9a-f]{64}$/)
+  assert.deepEqual(
+    snap.files.map((f) => f.path),
+    ['note.txt', 'note (2).txt', 'note (3).txt', 'Makefile', 'Makefile (2)'],
+  )
+  assert.equal(snap.bytes, Buffer.byteLength('first notesecond notethird noteall:test:'))
+
+  // Symlink, directory, hidden, protected name, protected ext, secret content rejected
+  const link = join(temp, 'link.txt')
+  await symlink(f1, link)
+  await assert.rejects(looseSnapshot([link]))
+  await assert.rejects(looseSnapshot([dirA]))
+
+  const hidden = join(temp, '.hidden.txt')
+  await writeFile(hidden, 'hidden')
+  await assert.rejects(looseSnapshot([hidden]))
+
+  const cred = join(temp, 'credentials.txt')
+  await writeFile(cred, 'safe text')
+  await assert.rejects(looseSnapshot([cred]))
+
+  const secretPdf = join(temp, 'secret.pdf')
+  await writeFile(secretPdf, 'not a real pdf')
+  await assert.rejects(looseSnapshot([secretPdf]))
+
+  const img = join(temp, 'photo.png')
+  await writeFile(img, 'png bytes')
+  await assert.rejects(looseSnapshot([img]))
+
+  const leaked = join(temp, 'config.txt')
+  await writeFile(leaked, 'token sk-abcdefghijklmnopqrstuvwxyz123456')
+  await assert.rejects(looseSnapshot([leaked]))
+
+  // Per-file limit (512 KB)
+  const tooBig = join(temp, 'big.txt')
+  await writeFile(tooBig, 'a'.repeat(MAX_ATTACHMENT_FILE_BYTES + 1))
+  await assert.rejects(looseSnapshot([tooBig]))
+
+  // Total limit (1 MB) across multiple valid files
+  const chunkSize = Math.floor(MAX_ATTACHMENT_TOTAL_BYTES / 2) - 1024
+  const c1 = join(temp, 'c1.txt')
+  const c2 = join(temp, 'c2.txt')
+  const c3 = join(temp, 'c3.txt')
+  await writeFile(c1, 'x'.repeat(chunkSize))
+  await writeFile(c2, 'y'.repeat(chunkSize))
+  await writeFile(c3, 'z'.repeat(10_000))
+  const okTwo = await looseSnapshot([c1, c2])
+  assert.equal(okTwo.bytes, chunkSize * 2)
+  await assert.rejects(looseSnapshot([c1, c2, c3]))
+})
+test(
+  'looseSnapshot extracts text from rtf documents on macOS',
+  { skip: process.platform !== 'darwin' },
+  async (t) => {
+    const temp = await mkdtemp(join(tmpdir(), 'majlis-doc-'))
+    t.after(() => rm(temp, { recursive: true, force: true }))
+    const rtf = join(temp, 'brief.rtf')
+    await writeFile(rtf, '{\\rtf1\\ansi Hello from RTF}')
+    const snap = await looseSnapshot([rtf])
+    assert.equal(snap.files[0]?.path, 'brief.rtf')
+    assert.match(snap.files[0]?.text ?? '', /Hello from RTF/)
   },
 )

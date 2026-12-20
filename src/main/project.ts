@@ -1,16 +1,37 @@
 import { constants as fs } from 'node:fs'
 import { open, realpath, lstat, readdir, mkdir, access } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { z } from 'zod'
 import type { Project, Snapshot, Review, Choice, Id } from '../types'
-import { GIT_TIMEOUT_MS, MAX_SCAN_ENTRIES, MAX_LISTED_FILES } from '../limits.ts'
+import {
+  GIT_TIMEOUT_MS,
+  MAX_SCAN_ENTRIES,
+  MAX_LISTED_FILES,
+  MAX_ATTACHMENT_FILE_BYTES,
+  MAX_ATTACHMENT_TOTAL_BYTES,
+  MAX_ATTACHMENT_FILES,
+} from '../limits.ts'
 
-const MAX_FILE = 128 * 1024,
-  MAX_TOTAL = 256 * 1024
-const protectedName =
-  /^(?:node_modules|vendor|dist|out|build|coverage|target|venv|__pycache__|deriveddata|pods|secrets?|credentials?|id_rsa|id_ed25519|private|auth|tokens?|keychain|service[-_]?account|passwords?)(?:$|[._-])|\.(?:key|pem|p12|pfx|keystore|jks|der|crt|mobileprovision|env|db|sqlite3?|zip|pdf|jar|dmg|exe|lock|png|gif|jpe?g|woff2?|ttf|mp[34]|mov|ico|webp|bin|class|so|dylib|o|gz|tar|wasm)$/i
+const TEXTUTIL_TIMEOUT_MS = 10_000
+const PDF_TIMEOUT_MS = 15_000
+const DOC_EXTRACT_MAX_BUFFER = MAX_ATTACHMENT_FILE_BYTES * 2
+const PDF_JXA_SCRIPT = [
+  'function run(argv) {',
+  "  ObjC.import('PDFKit');",
+  '  var doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0]));',
+  "  if (!doc || doc.isNil()) throw new Error('PDF open failed');",
+  '  var s = doc.string;',
+  "  if (!s || s.isNil()) return '';",
+  '  return s.js;',
+  '}',
+].join('\n')
+const protectedBase =
+  /^(?:node_modules|vendor|dist|out|build|coverage|target|venv|__pycache__|deriveddata|pods|secrets?|credentials?|id_rsa|id_ed25519|private|auth|tokens?|keychain|service[-_]?account|passwords?)(?:$|[._-])/i
+const protectedExt =
+  /\.(?:key|pem|p12|pfx|keystore|jks|der|crt|mobileprovision|env|db|sqlite3?|zip|pdf|jar|dmg|exe|lock|png|gif|jpe?g|woff2?|ttf|mp[34]|mov|ico|webp|bin|class|so|dylib|o|gz|tar|wasm)$/i
+const protectedName = (p: string) => protectedBase.test(p) || protectedExt.test(p)
 const unsafe = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\\:]/
 function allowed(s: string) {
   return (
@@ -18,7 +39,7 @@ function allowed(s: string) {
     s.length < 800 &&
     s
       .split('/')
-      .every((p) => p && p.trim() === p && !p.startsWith('.') && !unsafe.test(p) && !protectedName.test(p))
+      .every((p) => p && p.trim() === p && !p.startsWith('.') && !unsafe.test(p) && !protectedName(p))
   )
 }
 function validateText(text: string) {
@@ -29,8 +50,58 @@ function validateText(text: string) {
     )
   )
     throw Error('ملف ثنائي أو نص يحتوي بيانات حساسة محتملة')
-  if (Buffer.byteLength(text) > MAX_FILE) throw Error('الملف أكبر من 128 كيلوبايت')
+  if (Buffer.byteLength(text) > MAX_ATTACHMENT_FILE_BYTES) throw Error('الملف أكبر من 512 كيلوبايت')
   return text
+}
+async function readRegularFile(p: string): Promise<string> {
+  const h = await open(p, fs.O_RDONLY | fs.O_NOFOLLOW | fs.O_NONBLOCK)
+  try {
+    const st = await h.stat()
+    if (!st.isFile() || st.nlink !== 1 || st.size > MAX_ATTACHMENT_FILE_BYTES)
+      throw Error('يلزم ملف نصي عادي لا يتجاوز 512 كيلوبايت')
+    const buf = Buffer.alloc(MAX_ATTACHMENT_FILE_BYTES + 1)
+    const { bytesRead } = await h.read(buf, 0, buf.length, 0)
+    if (bytesRead !== st.size) throw Error('تغيّر الملف أثناء القراءة')
+    return validateText(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf.subarray(0, bytesRead)),
+    )
+  } finally {
+    await h.close()
+  }
+}
+function extractCommand(bin: string, args: string[], timeout: number, failMessage: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      bin,
+      args,
+      {
+        timeout,
+        maxBuffer: DOC_EXTRACT_MAX_BUFFER,
+        env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'en_US.UTF-8' },
+      },
+      (err, stdout) => {
+        if (err) {
+          const tooLarge = 'code' in err && err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+          reject(Error(tooLarge ? 'الملف أكبر من 512 كيلوبايت' : failMessage))
+          return
+        }
+        resolve(stdout)
+      },
+    )
+  })
+}
+function uniqueName(name: string, used: Set<string>): string {
+  if (!used.has(name)) {
+    used.add(name)
+    return name
+  }
+  const ext = extname(name)
+  const stem = ext ? name.slice(0, -ext.length) : name
+  let n = 2
+  while (used.has(`${stem} (${n})${ext}`)) n++
+  const candidate = `${stem} (${n})${ext}`
+  used.add(candidate)
+  return candidate
 }
 async function file(root: string, path: string) {
   if (!allowed(path) || (await realpath(root)) !== root) throw Error('مسار ملف غير مسموح')
@@ -42,20 +113,7 @@ async function file(root: string, path: string) {
       throw Error('لا يمكن استخدام الروابط أو الملفات الخاصة')
   }
   if ((await realpath(p)) !== p) throw Error('تغيّر مسار الملف')
-  const h = await open(p, fs.O_RDONLY | fs.O_NOFOLLOW | fs.O_NONBLOCK)
-  try {
-    const st = await h.stat()
-    if (!st.isFile() || st.nlink !== 1 || st.size > MAX_FILE)
-      throw Error('يلزم ملف نصي عادي لا يتجاوز 128 كيلوبايت')
-    const buf = Buffer.alloc(MAX_FILE + 1)
-    const { bytesRead } = await h.read(buf, 0, buf.length, 0)
-    if (bytesRead !== st.size) throw Error('تغيّر الملف أثناء القراءة')
-    return validateText(
-      new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf.subarray(0, bytesRead)),
-    )
-  } finally {
-    await h.close()
-  }
+  return readRegularFile(p)
 }
 export function git(root: string, args: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -129,15 +187,15 @@ export async function inspect(dir: string): Promise<Project> {
   return { key: randomUUID(), root, git: rooted, files: files.sort(), limited }
 }
 export async function snapshot(p: Project, paths: string[]): Promise<Snapshot> {
-  if (!paths.length || paths.length > 40 || new Set(paths).size !== paths.length)
-    throw Error('اختر من ملف واحد إلى 40 ملفًا')
+  if (!paths.length || paths.length > MAX_ATTACHMENT_FILES || new Set(paths).size !== paths.length)
+    throw Error(`اختر من ملف واحد إلى ${MAX_ATTACHMENT_FILES} ملفًا`)
   const files = []
   let bytes = 0
   for (const path of [...paths].sort()) {
     if (!p.files.includes(path)) throw Error('اختر ملفًا من القائمة')
     const text = await file(p.root, path)
     bytes += Buffer.byteLength(text)
-    if (bytes > MAX_TOTAL) throw Error('إجمالي الملفات يتجاوز 256 كيلوبايت')
+    if (bytes > MAX_ATTACHMENT_TOTAL_BYTES) throw Error('إجمالي الملفات يتجاوز 1 ميجابايت')
     files.push({ path, text })
   }
   return {
@@ -147,6 +205,72 @@ export async function snapshot(p: Project, paths: string[]): Promise<Snapshot> {
     files,
     digest: createHash('sha256')
       .update(JSON.stringify([p.root, files]))
+      .digest('hex'),
+  }
+}
+export async function looseSnapshot(rawPaths: string[]): Promise<Snapshot> {
+  if (!rawPaths.length || rawPaths.length > MAX_ATTACHMENT_FILES)
+    throw Error(`اختر من ملف واحد إلى ${MAX_ATTACHMENT_FILES} ملفًا`)
+  const files: { path: string; text: string }[] = []
+  const used = new Set<string>()
+  let bytes = 0
+  for (const rawPath of rawPaths) {
+    if (!rawPath) throw Error('مسار ملف غير مسموح')
+    const initial = await lstat(rawPath)
+    if (initial.isSymbolicLink() || !initial.isFile())
+      throw Error('لا يمكن استخدام الروابط أو الملفات الخاصة')
+    const real = await realpath(rawPath)
+    const realStat = await lstat(real)
+    if (realStat.isSymbolicLink() || !realStat.isFile() || realStat.nlink !== 1)
+      throw Error('لا يمكن استخدام الروابط أو الملفات الخاصة')
+    const name = basename(real)
+    const ext = extname(real).toLowerCase()
+    const isTextUtilDoc = ext === '.docx' || ext === '.rtf'
+    const isPdf = ext === '.pdf'
+    const isDoc = isTextUtilDoc || isPdf
+    if (
+      !name ||
+      name.startsWith('.') ||
+      unsafe.test(name) ||
+      protectedBase.test(name) ||
+      (!isDoc && protectedExt.test(name))
+    )
+      throw Error('مسار ملف غير مسموح')
+    let text: string
+    if (isTextUtilDoc) {
+      text = await extractCommand(
+        '/usr/bin/textutil',
+        ['-convert', 'txt', '-stdout', real],
+        TEXTUTIL_TIMEOUT_MS,
+        'تعذّر استخراج النص من المستند / Failed to extract text from document',
+      )
+      if (!text.trim())
+        throw Error('المستند فارغ أو لا يحتوي نصًا قابلًا للاستخراج / Document contains no extractable text')
+      text = validateText(text)
+    } else if (isPdf) {
+      text = await extractCommand(
+        '/usr/bin/osascript',
+        ['-l', 'JavaScript', '-e', PDF_JXA_SCRIPT, real],
+        PDF_TIMEOUT_MS,
+        'تعذّر استخراج النص من ملف PDF / Failed to extract text from PDF',
+      )
+      if (!text.trim())
+        throw Error('ملف PDF فارغ أو لا يحتوي نصًا قابلًا للاستخراج / PDF contains no extractable text')
+      text = validateText(text)
+    } else {
+      text = await readRegularFile(real)
+    }
+    bytes += Buffer.byteLength(text)
+    if (bytes > MAX_ATTACHMENT_TOTAL_BYTES) throw Error('إجمالي الملفات يتجاوز 1 ميجابايت')
+    files.push({ path: uniqueName(name, used), text })
+  }
+  return {
+    root: '',
+    key: randomUUID(),
+    bytes,
+    files,
+    digest: createHash('sha256')
+      .update(JSON.stringify(['', files]))
       .digest('hex'),
   }
 }

@@ -1,9 +1,10 @@
 import { decode } from './events.ts'
 import { z } from 'zod'
 import { limitMessage } from './errors.ts'
+import { sessionIdSchema } from './schemas.ts'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -157,7 +158,27 @@ const args = {
     '--disable-slash-commands',
   ],
 }
-export function argumentsFor(id: Id, { model, effort }: Choice) {
+export type RunSession = { persist?: boolean; resumeId?: string; cwd?: string }
+const SESSION_MISSING_RE =
+  /session.*not found|conversation.*not found|no conversation found|thread.*not found|invalid session|unknown session|could not find session/i
+export function isSessionMissingError(error: string): boolean {
+  return SESSION_MISSING_RE.test(error)
+}
+const codexResume = [
+  'exec',
+  'resume',
+  '--all',
+  '--ignore-user-config',
+  '--disable',
+  'shell_tool',
+  '--disable',
+  'unified_exec',
+  '--skip-git-repo-check',
+  '-c',
+  'sandbox_mode="read-only"',
+  '--json',
+]
+export function argumentsFor(id: Id, { model, effort }: Choice, session?: RunSession) {
   const flags: string[] = []
   if (id === 'agy') flags.push('--model', model + '-' + effort)
   else {
@@ -166,6 +187,18 @@ export function argumentsFor(id: Id, { model, effort }: Choice) {
       if (id === 'codex') flags.push('-c', 'model_reasoning_effort="' + effort + '"')
       else flags.push('--effort', effort)
     }
+  }
+  const resumeId = session?.resumeId !== undefined ? sessionIdSchema.parse(session.resumeId) : undefined
+  if (resumeId !== undefined) {
+    if (id === 'codex') return [...codexResume, ...flags, resumeId, '-']
+    if (id === 'claude')
+      return [...args.claude.filter((a) => a !== '--no-session-persistence'), '--resume', resumeId, ...flags]
+    return [...args.agy, '--resume', resumeId, ...flags]
+  }
+  if (session?.persist) {
+    if (id === 'codex') return [...args.codex.slice(0, -1).filter((a) => a !== '--ephemeral'), ...flags, '-']
+    if (id === 'claude') return [...args.claude.filter((a) => a !== '--no-session-persistence'), ...flags]
+    return [...args.agy, ...flags]
   }
   return id === 'codex' ? [...args.codex.slice(0, -1), ...flags, '-'] : [...args[id], ...flags]
 }
@@ -177,17 +210,21 @@ export async function run(
   choice: Choice = id === 'agy'
     ? { model: 'gemini-4-hydrogen', effort: 'medium' }
     : { model: 'auto', effort: 'auto' },
+  session?: RunSession,
 ) {
   const { bin } = await discover(id)
   if (!bin) throw Error('تعذّر العثور على الأداة')
   signal.throwIfAborted()
-  const cwd = await mkdtemp(join(tmpdir(), 'majlis-'))
+  const persistentCwd = session?.cwd
+  const cwd = persistentCwd ?? (await mkdtemp(join(tmpdir(), 'majlis-')))
+  if (persistentCwd) await mkdir(persistentCwd, { recursive: true, mode: 0o700 })
   try {
-    const p = spawn(bin, argumentsFor(id, choice), { cwd, env, detached: true, shell: false })
+    const p = spawn(bin, argumentsFor(id, choice, session), { cwd, env, detached: true, shell: false })
     let answer = '',
       error = '',
       failed = false,
       tokens = 0,
+      sessionId: string | undefined,
       timed = false
     const stop = () => {
       if (p.pid)
@@ -213,6 +250,7 @@ export async function run(
         const event = decode(id, line)
         if (!event) return
         const prev = answer
+        if (event.sessionId !== undefined) sessionId = event.sessionId
         if (event.failure !== undefined) {
           failed = true
           error += event.failure
@@ -233,18 +271,19 @@ export async function run(
       if (code !== 0 || failed || !answer) {
         const limited = limitMessage(id, error)
         if (limited) throw Error(limited)
+        if (session?.resumeId !== undefined && isSessionMissingError(error)) throw Error('Session not found')
         if (/authenticat|login|log in|sign in|unauthorized|401/i.test(error))
           throw Error('يلزم تسجيل الدخول من الطرفية')
         if (/model|effort|unsupported|reasoning/i.test(error))
           throw Error('تحقق من إتاحة الموديل ومستوى التفكير لحسابك')
         throw Error('تعذّر إكمال الرد (' + code + ')')
       }
-      return { answer, tokens }
+      return { answer, tokens, sessionId }
     } finally {
       clearTimeout(timer)
       signal.removeEventListener('abort', stop)
     }
   } finally {
-    await rm(cwd, { recursive: true, force: true })
+    if (!persistentCwd) await rm(cwd, { recursive: true, force: true })
   }
 }

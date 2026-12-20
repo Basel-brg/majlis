@@ -1,20 +1,44 @@
 import { privacy } from './privacy'
 import { mkdirSync } from 'node:fs'
+import { realpath, writeFile } from 'node:fs/promises'
 import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join, basename } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { discover } from './engine'
-import { ids, type Id, type Chat } from '../types'
+import { ids, type Id, type Chat, type GroupRoles } from '../types'
 import { configSchema, member, models } from './catalog'
-import { verify } from './project'
 import { session, lastOf } from './session'
 import { history } from './history'
 import { connections } from './connections'
 import { reviews, attachment } from './reviews'
 import { openStore } from './storage'
 import { diagnose, initLog } from './diagnostics'
-import { MAX_MESSAGE_CHARS } from '../limits.ts'
+import { listLocalSkills, readSkillFile } from './skills'
+import {
+  chatKindSchema,
+  groupModeSchema,
+  groupOrderSchema,
+  groupRolesSchema,
+  groupSkillSchema,
+  pinnedMessageSchema,
+  quoteSchema,
+} from './schemas'
+import { specMarkdown } from './extra'
+import { tr } from './locale.ts'
+import { MAX_MESSAGE_CHARS, MAX_PINS } from '../limits.ts'
+function normalizeRoles(roles?: GroupRoles): GroupRoles | undefined {
+  if (!roles) return undefined
+  const cleaned: GroupRoles = {}
+  for (const id of ids) {
+    const value = roles[id]?.trim()
+    if (value) cleaned[id] = value
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined
+}
+function sameRoles(a?: GroupRoles, b?: GroupRoles): boolean {
+  return ids.every((id) => (a?.[id]?.trim() ?? '') === (b?.[id]?.trim() ?? ''))
+}
 if (app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
   const dir = join(app.getPath('appData'), 'majlis-mac')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -60,18 +84,23 @@ app
     win.webContents.on('will-navigate', (e) => e.preventDefault())
     const jobs = new Map<Id, AbortController>()
 
-    const council = session(jobs, (chat, running, save) => {
-      if (closed) return
-      if (save) storeChat(chat)
-      win.webContents.send('state', { chat, running })
-    })
-    const { start, stop } = council
+    const council = session(
+      jobs,
+      (chat, running, save) => {
+        if (closed) return
+        if (save) storeChat(chat)
+        win.webContents.send('state', { chat, running })
+      },
+      join(dir, 'group-cwd'),
+    )
+    const { start, stop, skip } = council
     function handle(channel: string, fn: (arg: unknown) => unknown) {
       ipcMain.handle(channel, async (e, arg) => {
         if (e.senderFrame !== win.webContents.mainFrame) throw Error('Invalid frame')
         if (locked && !['stop', 'list', 'reviews'].includes(channel)) throw Error('هناك عملية قيد التشغيل')
         try {
-          if (['init', 'list', 'pick', 'decisions'].includes(channel)) z.undefined().parse(arg)
+          if (['init', 'list', 'pick', 'decisions', 'listSkills', 'pickLooseFiles'].includes(channel))
+            z.undefined().parse(arg)
           return await fn(arg)
         } catch (error) {
           diagnose(channel)
@@ -96,7 +125,7 @@ app
     })
     connections(services, win)
     history(services, win)
-    const selected = reviews(services, win)
+    const { resolveSnapshot, currentRoot } = reviews(services, win)
     handle('search', (arg) => search(z.string().trim().min(1).max(300).parse(arg)))
     handle('init', async () => ({
       tools: await Promise.all(ids.map(async (id) => ({ id, version: (await discover(id)).version }))),
@@ -111,27 +140,138 @@ app
       saveConfig(arg)
     })
     handle('stop', (arg) => stop(member.optional().parse(arg)))
+    handle('skip', (arg) => skip(member.optional().parse(arg)))
+    handle('listSkills', () => listLocalSkills())
+    handle('loadSkill', async (arg) => {
+      const requested = z.string().min(1).max(4096).optional().parse(arg)
+      if (requested === undefined) {
+        const picked = await dialog.showOpenDialog(win, {
+          filters: [{ name: 'Skill', extensions: ['md'] }],
+          properties: ['openFile'],
+        })
+        const filePath = picked.filePaths[0]
+        if (picked.canceled || !filePath) return null
+        return readSkillFile(filePath)
+      }
+      const target = await realpath(requested)
+      const discovered = await listLocalSkills()
+      const allowed = new Set<string>()
+      for (const skill of discovered) {
+        try {
+          allowed.add(await realpath(skill.path))
+        } catch {}
+      }
+      if (!allowed.has(target)) throw Error(tr('المهارة غير مسموح بها', 'Skill path is not allowed'))
+      return readSkillFile(target)
+    })
+    handle('pin', (arg) => {
+      if (council.current) throw Error(tr('انتظر اكتمال الردود', 'Wait for the active run to finish'))
+      const { chatId, item } = z.object({ chatId: z.string().uuid(), item: pinnedMessageSchema }).parse(arg)
+      const chat = load(chatId)
+      if (chat.kind !== 'group')
+        throw Error(tr('التثبيت متاح في وضع القروب فقط', 'Pinning is only available in Group mode'))
+      const current = chat.pins ?? []
+      if (current.some((p) => p.key === item.key)) {
+        chat.pins = current.filter((p) => p.key !== item.key)
+      } else {
+        if (current.length >= MAX_PINS)
+          throw Error(
+            tr(`الحد الأقصى للرسائل المثبّتة هو ${MAX_PINS}`, `Maximum pinned messages is ${MAX_PINS}`),
+          )
+        chat.pins = [...current, item]
+      }
+      storeChat(chat)
+      win.webContents.send('state', { chat, running: false })
+      return chat.pins ?? []
+    })
+    handle('exportSpec', async (arg) => {
+      const chatId = z.string().uuid().parse(arg)
+      const root = currentRoot()
+      const target = await dialog.showSaveDialog(win, {
+        defaultPath: root ? join(root, 'SPEC.md') : 'SPEC.md',
+        filters: [{ name: 'Markdown', extensions: ['md'] }],
+      })
+      if (target.canceled || !target.filePath) return false
+      await writeFile(target.filePath, specMarkdown(load(chatId)), { mode: 0o600 })
+      return true
+    })
     handle('send', async (arg) => {
       if (council.current) throw Error('Busy')
-      const { id, question, config, files, temporary } = z
+      const { id, question, config, files, temporary, group } = z
         .object({
           id: z.union([z.literal(''), z.string().uuid()]),
           question: z.string().trim().min(1).max(MAX_MESSAGE_CHARS),
           config: configSchema,
           temporary: z.boolean().optional(),
           files: attachment.optional(),
+          group: z
+            .object({
+              kind: chatKindSchema.optional(),
+              groupOrder: groupOrderSchema.optional(),
+              groupMode: groupModeSchema.optional(),
+              groupRoles: groupRolesSchema.optional(),
+              skill: groupSkillSchema.optional(),
+              clearSkill: z.boolean().optional(),
+              quote: quoteSchema.optional(),
+            })
+            .optional(),
         })
         .parse(arg)
-      const snap = files ? await verify(selected(files.key), files.paths, files.digest) : undefined
+      const snap = files ? await resolveSnapshot(files.key, files.paths, files.digest) : undefined
+      const initialRoles = group?.kind === 'group' ? normalizeRoles(group.groupRoles) : undefined
       const chat: Chat = id
         ? load(id)
-        : { temporary, id: randomUUID(), title: question.slice(0, 90), turns: [] }
+        : {
+            temporary,
+            kind: group?.kind,
+            groupOrder: group?.kind === 'group' ? group.groupOrder : undefined,
+            groupMode: group?.kind === 'group' ? group.groupMode : undefined,
+            groupRoles: initialRoles,
+            rolesVersion: initialRoles ? 1 : undefined,
+            skill: group?.kind === 'group' ? group.skill : undefined,
+            skillVersion: group?.kind === 'group' && group.skill ? 1 : undefined,
+            id: randomUUID(),
+            title: question.slice(0, 90),
+            turns: [],
+          }
+      if (id && chat.kind === 'group') {
+        if (group?.groupOrder) chat.groupOrder = group.groupOrder
+        if (group?.groupMode) chat.groupMode = group.groupMode
+        if (group?.groupRoles !== undefined) {
+          const nextRoles = normalizeRoles(group.groupRoles)
+          if (!sameRoles(chat.groupRoles, nextRoles)) {
+            const prevVersion = chat.rolesVersion ?? (chat.groupRoles ? 1 : 0)
+            chat.groupRoles = nextRoles
+            chat.rolesVersion = prevVersion + 1
+          }
+        }
+        if (group?.clearSkill && chat.skill) {
+          chat.skill = undefined
+          chat.skillVersion = (chat.skillVersion ?? 1) + 1
+        } else if (
+          group?.skill &&
+          (group.skill.name !== chat.skill?.name || group.skill.content !== chat.skill?.content)
+        ) {
+          const prevVersion = chat.skillVersion ?? (chat.skill ? 1 : 0)
+          chat.skill = group.skill
+          chat.skillVersion = prevVersion + 1
+        }
+      }
+      if (chat.kind === 'group' && group?.quote && group.quote.turn >= chat.turns.length)
+        throw Error(tr('الرسالة المقتبسة غير موجودة', 'Quoted message does not exist'))
       chat.turns.push({
         question,
         config,
         stages: [],
+        quote: chat.kind === 'group' ? group?.quote : undefined,
         attachment:
-          files && snap ? { name: basename(snap.root), paths: files.paths, digest: files.digest } : undefined,
+          files && snap
+            ? {
+                name: snap.root ? basename(snap.root) : tr('ملفات مرفقة', 'Attached files'),
+                paths: files.paths,
+                digest: files.digest,
+              }
+            : undefined,
       })
       start(chat, 'new', undefined, snap)
     })
@@ -154,7 +294,7 @@ app
         chat,
         op,
         participant,
-        withFiles && files ? await verify(selected(files.key), files.paths, files.digest) : undefined,
+        withFiles && files ? await resolveSnapshot(files.key, files.paths, files.digest) : undefined,
       )
     })
     win.on('close', (e) => {

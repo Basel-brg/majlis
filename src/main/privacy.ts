@@ -1,4 +1,5 @@
 import { dialog, shell, type BrowserWindow } from 'electron'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { location } from './schemas'
@@ -80,6 +81,10 @@ export function privacy(
           )
             return false
           removeHistory(db, request.op === 'chat' ? request.id : undefined)
+          await rm(request.op === 'chat' ? join(dir, 'group-cwd', request.id) : join(dir, 'group-cwd'), {
+            recursive: true,
+            force: true,
+          })
           if (request.op === 'clear') forget()
           return true
         }
