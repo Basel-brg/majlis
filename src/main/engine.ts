@@ -5,7 +5,7 @@ import { sessionIdSchema } from './schemas.ts'
 import { tr } from './locale.ts'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -160,7 +160,19 @@ const args = {
   ],
 }
 export type RunImage = { path: string; mime: ImageMime; base64: string; name: string }
-export type RunSession = { persist?: boolean; resumeId?: string; cwd?: string; images?: RunImage[] }
+export type RunSession = {
+  persist?: boolean
+  resumeId?: string
+  cwd?: string
+  images?: RunImage[]
+  agyImageDir?: string
+}
+const IMAGE_EXT: Record<ImageMime, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+}
 const SESSION_MISSING_RE =
   /session.*not found|conversation.*not found|no conversation found|thread.*not found|invalid session|unknown session|could not find session/i
 export function isSessionMissingError(error: string): boolean {
@@ -194,6 +206,15 @@ export function argumentsFor(id: Id, { model, effort }: Choice, session?: RunSes
   const codexImages =
     hasImages && id === 'codex' ? (session?.images ?? []).flatMap((img) => ['-i', img.path]) : []
   const claudeInput = hasImages && id === 'claude' ? ['--input-format', 'stream-json'] : []
+  const agyImageFlags =
+    id === 'agy' && session?.agyImageDir
+      ? [
+          '--add-dir',
+          session.agyImageDir,
+          '--settings',
+          JSON.stringify({ permissions: { allow: [`read_file(${session.agyImageDir})`] } }),
+        ]
+      : []
   const resumeId = session?.resumeId !== undefined ? sessionIdSchema.parse(session.resumeId) : undefined
   if (resumeId !== undefined) {
     if (id === 'codex') return [...codexResume, ...flags, ...codexImages, resumeId, '-']
@@ -205,18 +226,18 @@ export function argumentsFor(id: Id, { model, effort }: Choice, session?: RunSes
         resumeId,
         ...flags,
       ]
-    return [...args.agy, '--resume', resumeId, ...flags]
+    return [...args.agy, ...agyImageFlags, '--resume', resumeId, ...flags]
   }
   if (session?.persist) {
     if (id === 'codex')
       return [...args.codex.slice(0, -1).filter((a) => a !== '--ephemeral'), ...flags, ...codexImages, '-']
     if (id === 'claude')
       return [...args.claude.filter((a) => a !== '--no-session-persistence'), ...claudeInput, ...flags]
-    return [...args.agy, ...flags]
+    return [...args.agy, ...agyImageFlags, ...flags]
   }
   if (id === 'codex') return [...args.codex.slice(0, -1), ...flags, ...codexImages, '-']
   if (id === 'claude') return [...args.claude, ...claudeInput, ...flags]
-  return [...args.agy, ...flags]
+  return [...args.agy, ...agyImageFlags, ...flags]
 }
 export async function run(
   id: Id,
@@ -234,8 +255,26 @@ export async function run(
   const persistentCwd = session?.cwd
   const cwd = persistentCwd ?? (await mkdtemp(join(tmpdir(), 'majlis-')))
   if (persistentCwd) await mkdir(persistentCwd, { recursive: true, mode: 0o700 })
+  let agyImageDir: string | undefined
+  const stagedAgyImages: { name: string; path: string }[] = []
   try {
-    const p = spawn(bin, argumentsFor(id, choice, session), { cwd, env, detached: true, shell: false })
+    if (id === 'agy' && session?.images?.length) {
+      agyImageDir = await mkdtemp(join(tmpdir(), 'majlis-agy-img-'))
+      for (let i = 0; i < session.images.length; i++) {
+        const img = session.images[i]
+        if (!img) continue
+        const dest = join(agyImageDir, `image-${i + 1}${IMAGE_EXT[img.mime]}`)
+        await copyFile(img.path, dest)
+        stagedAgyImages.push({ name: img.name, path: dest })
+      }
+    }
+    const effectiveSession = agyImageDir ? { ...session, agyImageDir } : session
+    const p = spawn(bin, argumentsFor(id, choice, effectiveSession), {
+      cwd,
+      env,
+      detached: true,
+      shell: false,
+    })
     let answer = '',
       error = '',
       failed = false,
@@ -294,16 +333,14 @@ export async function run(
           : id === 'agy'
             ? JSON.stringify({
                 event: 'user',
-                message: images?.length
-                  ? {
-                      content: question,
-                      images: images.map((img) => ({
-                        mime_type: img.mime,
-                        data: img.base64,
-                        path: img.path,
-                      })),
-                    }
-                  : { content: question },
+                message: {
+                  content: stagedAgyImages.length
+                    ? question +
+                      '\n\n[Attached images — exception to the no-tools rule: call read_file ONLY on these exact image file paths to inspect them, and do not call any other tools or read any other files:\n' +
+                      stagedAgyImages.map((img) => `- ${img.name}: ${img.path}`).join('\n') +
+                      '\n]'
+                    : question,
+                },
               }) + '\n'
             : question + '\n'
       p.stdin.end(payload)
@@ -333,5 +370,6 @@ export async function run(
     }
   } finally {
     if (!persistentCwd) await rm(cwd, { recursive: true, force: true })
+    if (agyImageDir) await rm(agyImageDir, { recursive: true, force: true })
   }
 }

@@ -177,4 +177,13 @@ test('argumentsFor passes image flags for codex and claude on first turn and res
 
   const agy = argumentsFor('agy', agyChoice, { images })
   assert.deepEqual(agy, argumentsFor('agy', agyChoice))
+
+  const agyWithDir = argumentsFor('agy', agyChoice, {
+    images,
+    agyImageDir: '/tmp/majlis-agy-img-test',
+  })
+  assert.ok(agyWithDir.includes('--add-dir'))
+  assert.ok(agyWithDir.includes('/tmp/majlis-agy-img-test'))
+  assert.ok(agyWithDir.includes('--settings'))
+  assert.ok(agyWithDir.some((a) => a.includes('read_file(/tmp/majlis-agy-img-test)')))
 })
