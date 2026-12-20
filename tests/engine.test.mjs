@@ -147,3 +147,34 @@ test('isSessionMissingError detects missing/expired session messages', () => {
   assert.equal(isSessionMissingError('authentication required'), false)
   assert.equal(isSessionMissingError(''), false)
 })
+
+test('argumentsFor passes image flags for codex and claude on first turn and resume', () => {
+  const images = [
+    { path: '/tmp/one.png', mime: 'image/png', base64: 'AAAA', name: 'one.png' },
+    { path: '/tmp/two.jpg', mime: 'image/jpeg', base64: 'BBBB', name: 'two.jpg' },
+  ]
+
+  const codexFirst = argumentsFor('codex', customChoice, { images })
+  assert.deepEqual(codexFirst.slice(-5), ['-i', '/tmp/one.png', '-i', '/tmp/two.jpg', '-'])
+
+  const codexPersist = argumentsFor('codex', customChoice, { persist: true, images })
+  assert.ok(!codexPersist.includes('--ephemeral'))
+  assert.deepEqual(codexPersist.slice(-5), ['-i', '/tmp/one.png', '-i', '/tmp/two.jpg', '-'])
+
+  const codexResume = argumentsFor('codex', customChoice, { resumeId: validId, images })
+  assert.deepEqual(codexResume.slice(-6), ['-i', '/tmp/one.png', '-i', '/tmp/two.jpg', validId, '-'])
+
+  const claudeFirst = argumentsFor('claude', autoChoice, { images })
+  assert.deepEqual(claudeFirst.slice(-2), ['--input-format', 'stream-json'])
+
+  const claudePersist = argumentsFor('claude', autoChoice, { persist: true, images })
+  assert.ok(!claudePersist.includes('--no-session-persistence'))
+  assert.deepEqual(claudePersist.slice(-2), ['--input-format', 'stream-json'])
+
+  const claudeResume = argumentsFor('claude', autoChoice, { resumeId: validId, images })
+  assert.ok(!claudeResume.includes('--no-session-persistence'))
+  assert.deepEqual(claudeResume.slice(-4), ['--input-format', 'stream-json', '--resume', validId])
+
+  const agy = argumentsFor('agy', agyChoice, { images })
+  assert.deepEqual(agy, argumentsFor('agy', agyChoice))
+})

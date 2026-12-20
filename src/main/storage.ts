@@ -9,8 +9,16 @@ import { configSchema, defaults, member } from './catalog.ts'
 import { diagnose } from './diagnostics.ts'
 import type { Chat, Entry, Match } from '../types'
 const query = new QueryBuilder()
-const entry = z.object({ id: z.string().uuid(), title: z.string(), updated: z.number() })
-const listEntry = entry.extend({ kind: chatKindSchema.nullable().optional() })
+const entry = z.object({
+  id: z.string().uuid(),
+  title: z.string(),
+  updated: z.number(),
+  pinned: z.boolean().optional(),
+})
+const listEntry = entry.extend({
+  kind: chatKindSchema.nullable().optional(),
+  pinned: z.union([z.boolean(), z.number()]).nullable().optional(),
+})
 const result = entry.extend({
   turn: z.number(),
   stage: z.number(),
@@ -39,15 +47,27 @@ export function openStore(path: string) {
       >`CASE WHEN json_valid(${chats.data}) THEN json_extract(${chats.data}, '$.kind') ELSE NULL END`.as(
         'kind',
       ),
+      pinned: sql<
+        number | boolean | null
+      >`CASE WHEN json_valid(${chats.data}) THEN json_extract(${chats.data}, '$.pinned') ELSE NULL END`.as(
+        'pinned',
+      ),
     })
     .from(chats)
-    .orderBy(desc(chats.updated))
+    .orderBy(
+      sql`CASE WHEN json_valid(${chats.data}) AND json_extract(${chats.data}, '$.pinned') = 1 THEN 1 ELSE 0 END DESC`,
+      desc(chats.updated),
+    )
     .toSQL()
   const list = (): Entry[] =>
     listEntry
       .array()
       .parse(db.prepare(recent.sql).all())
-      .map(({ kind, ...rest }) => (kind ? { ...rest, kind } : rest))
+      .map(({ kind, pinned, ...rest }) => ({
+        ...rest,
+        ...(kind ? { kind } : {}),
+        ...(pinned === 1 || pinned === true ? { pinned: true } : {}),
+      }))
   const byId = query.select({ data: chats.data }).from(chats).where(eq(chats.id, '')).toSQL()
   function load(id: string): Chat {
     const chat = readJson(chatSchema, db.prepare(byId.sql).get(id)?.data)
@@ -69,6 +89,35 @@ export function openStore(path: string) {
       Date.now(),
       JSON.stringify(chat),
     )
+  }
+  function renameChat(id: string, title: string): void {
+    const row = db.prepare('SELECT updated FROM chats WHERE id=?').get(id)
+    const chat = load(id)
+    chat.title = title
+    chatSchema.parse(chat)
+    const updated = typeof row?.updated === 'number' ? row.updated : Date.now()
+    db.prepare('INSERT OR REPLACE INTO chats VALUES(?,?,?,?)').run(
+      chat.id,
+      chat.title,
+      updated,
+      JSON.stringify(chat),
+    )
+  }
+  function togglePinChat(id: string): boolean {
+    const row = db.prepare('SELECT updated FROM chats WHERE id=?').get(id)
+    const chat = load(id)
+    const next = !chat.pinned
+    if (next) chat.pinned = true
+    else delete chat.pinned
+    chatSchema.parse(chat)
+    const updated = typeof row?.updated === 'number' ? row.updated : Date.now()
+    db.prepare('INSERT OR REPLACE INTO chats VALUES(?,?,?,?)').run(
+      chat.id,
+      chat.title,
+      updated,
+      JSON.stringify(chat),
+    )
+    return next
   }
   const pref = query.select({ v: prefs.v }).from(prefs).where(eq(prefs.k, 'config')).toSQL()
   function settings() {
@@ -172,5 +221,5 @@ export function openStore(path: string) {
       }))
   }
   refresh()
-  return { db, list, load, storeChat, settings, saveConfig, search, refresh }
+  return { db, list, load, storeChat, renameChat, togglePinChat, settings, saveConfig, search, refresh }
 }

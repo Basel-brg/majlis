@@ -16,6 +16,7 @@ import type {
   GroupRoles,
   GroupSkill,
   Id,
+  ImageAttachment,
   PinnedMessage,
   Quote,
   Reply,
@@ -35,7 +36,8 @@ const names = { codex: 'Codex', claude: 'Claude', agy: 'Gemini' }
 import { Brand, Logo, StyledText, tr, applyPrefs, Copy } from './ui'
 import { Extras, type Overlay } from './Extras'
 import type { Match, Preferences } from '../types'
-import { MAX_MESSAGE_CHARS } from '../limits.ts'
+import { MAX_IMAGES_PER_MESSAGE, MAX_MESSAGE_CHARS, MAX_TITLE_CHARS } from '../limits.ts'
+type HistoryFilter = 'all' | 'council' | 'group'
 const blank = (kind: ChatKind = 'council'): Chat => ({ id: '', title: '', kind, turns: [] })
 const brand = (id: Id) => <Brand id={id} />
 const modelName = (m: string) =>
@@ -58,6 +60,7 @@ function App() {
 
   const [selection, save] = useState<Selection>(),
     [looseSnap, setLooseSnap] = useState<Snapshot>(),
+    [images, setImages] = useState<ImageAttachment[]>([]),
     [panel, open] = useState<'files' | 'plan' | 'diff'>(),
     [reviews, update] = useState<Review[]>([])
   const snap = looseSnap ?? selection?.snapshot
@@ -80,7 +83,11 @@ function App() {
   const [index, choose] = useState(0),
     [tab, view] = useState(0),
     [src, focus] = useState(''),
-    [search, filter] = useState('')
+    [search, filter] = useState(''),
+    [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all'),
+    [renamingId, setRenamingId] = useState(''),
+    [renameDraft, setRenameDraft] = useState(''),
+    [renamingBusy, setRenamingBusy] = useState(false)
   const [draft, edit] = useState(''),
     [now, tick] = useState(Date.now()),
     [err, error] = useState(''),
@@ -99,6 +106,7 @@ function App() {
       setConfig(last)
     save(undefined)
     setLooseSnap(undefined)
+    setImages([])
     update([])
     reload((v) => v + 1)
     setChat(c)
@@ -271,6 +279,7 @@ function App() {
   )
   function send() {
     if (!draft.trim() || busy || !config?.active.length) return
+    const imageIds = images.length > 0 ? images.map((i) => i.id) : undefined
     command(async () => {
       if (isGroup) {
         await api.send(chat.id, draft, c, attachment, chat.temporary, {
@@ -281,8 +290,10 @@ function App() {
           skill: groupSkill,
           clearSkill: Boolean(chat.id && chat.skill && !groupSkill),
           quote,
+          imageIds,
         })
         setQuote(undefined)
+        setImages([])
       } else {
         await api.send(chat.id, draft, c, attachment, chat.temporary)
       }
@@ -354,6 +365,75 @@ function App() {
     setLooseSnap(undefined)
     save((prev) => (prev ? { project: prev.project } : undefined))
   }
+  const handleAddImages = (next: ImageAttachment[]) => {
+    if (!next.length) return
+    setImages((prev) => {
+      const seen = new Set(prev.map((i) => i.id))
+      const merged = [...prev]
+      for (const img of next) {
+        if (!seen.has(img.id) && merged.length < MAX_IMAGES_PER_MESSAGE) {
+          seen.add(img.id)
+          merged.push(img)
+        }
+      }
+      return merged
+    })
+  }
+  const handleRemoveImage = (id: string) => {
+    setImages((prev) => prev.filter((img) => img.id !== id))
+  }
+  const handleResetSessions = async () => {
+    if (!chat.id || busy) return
+    try {
+      const updated = await api.resetSessions(chat.id)
+      setChat(updated)
+    } catch (e) {
+      error(errorText(e))
+    }
+  }
+  const handleTogglePinChat = async (id: string) => {
+    if (busy) return
+    try {
+      const pinned = await api.togglePinChat(id)
+      setList(await api.list())
+      setChat((prev) => (prev.id === id ? { ...prev, pinned } : prev))
+    } catch (e) {
+      error(errorText(e))
+    }
+  }
+  const startRename = (entry: Entry) => {
+    setRenamingId(entry.id)
+    setRenameDraft(entry.title)
+  }
+  const cancelRename = () => {
+    if (renamingBusy) return
+    setRenamingId('')
+    setRenameDraft('')
+  }
+  const commitRename = async (id: string) => {
+    const trimmed = renameDraft.trim().slice(0, MAX_TITLE_CHARS)
+    if (!trimmed) {
+      cancelRename()
+      return
+    }
+    setRenamingBusy(true)
+    try {
+      await api.renameChat(id, trimmed)
+      setList(await api.list())
+      setChat((prev) => (prev.id === id ? { ...prev, title: trimmed } : prev))
+      setRenamingId('')
+      setRenameDraft('')
+    } catch (e) {
+      error(errorText(e))
+    } finally {
+      setRenamingBusy(false)
+    }
+  }
+  const filteredList = list.filter((entry) => {
+    if (historyFilter === 'council') return entry.kind !== 'group'
+    if (historyFilter === 'group') return entry.kind === 'group'
+    return true
+  })
   return (
     <>
       {modal && (
@@ -435,6 +515,39 @@ function App() {
           value={search}
           onChange={(e) => filter(e.target.value)}
         />
+        <div
+          className="history-filter"
+          role="tablist"
+          aria-label={tr('تصفية المحادثات', 'Filter conversations')}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={historyFilter === 'all'}
+            className={historyFilter === 'all' ? 'active' : ''}
+            onClick={() => setHistoryFilter('all')}
+          >
+            {tr('الكل', 'All')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={historyFilter === 'council'}
+            className={historyFilter === 'council' ? 'active' : ''}
+            onClick={() => setHistoryFilter('council')}
+          >
+            {tr('مجالس', 'Councils')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={historyFilter === 'group'}
+            className={historyFilter === 'group' ? 'active' : ''}
+            onClick={() => setHistoryFilter('group')}
+          >
+            {tr('قروبات', 'Groups')}
+          </button>
+        </div>
         <div className="history">
           {search.trim() ? (
             hits.length ? (
@@ -460,38 +573,107 @@ function App() {
             ) : (
               <small>{tr('لا توجد نتائج', 'No results')}</small>
             )
+          ) : filteredList.length === 0 ? (
+            <small className="history-empty">{tr('لا توجد محادثات هنا', 'No conversations here')}</small>
           ) : (
-            list.map((s) => (
-              <button
-                className={s.id === chat.id ? 'active' : ''}
-                key={s.id}
-                disabled={busy}
-                title={s.title}
-                onClick={async () => {
-                  try {
-                    show(await api.load(s.id))
-                    error('')
-                  } catch (e) {
-                    error(errorText(e))
-                  }
-                }}
-              >
-                <span className="history-title">
-                  {s.kind === 'group' && (
-                    <span className="kind-badge" title={tr('محادثة قروب', 'Group chat')}>
-                      {tr('قروب', 'Group')}
-                    </span>
+            filteredList.map((s) => {
+              const isRenaming = renamingId === s.id
+              return (
+                <div
+                  key={s.id}
+                  className={`history-row${s.id === chat.id ? ' active' : ''}${s.pinned ? ' is-pinned' : ''}`}
+                >
+                  {isRenaming ? (
+                    <input
+                      className="rename-input"
+                      type="text"
+                      autoFocus
+                      maxLength={MAX_TITLE_CHARS}
+                      dir={textDir(renameDraft)}
+                      aria-label={tr('تعديل عنوان المحادثة', 'Rename conversation')}
+                      value={renameDraft}
+                      disabled={renamingBusy}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault()
+                          void commitRename(s.id)
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault()
+                          cancelRename()
+                        }
+                      }}
+                      onBlur={cancelRename}
+                    />
+                  ) : (
+                    <>
+                      <button
+                        className="history-item"
+                        disabled={busy}
+                        title={s.title}
+                        onClick={async () => {
+                          try {
+                            show(await api.load(s.id))
+                            error('')
+                          } catch (e) {
+                            error(errorText(e))
+                          }
+                        }}
+                      >
+                        <span className="history-title">
+                          {s.pinned && (
+                            <span
+                              className="history-pin-indicator"
+                              title={tr('مثبتة', 'Pinned')}
+                              aria-label={tr('مثبتة', 'Pinned')}
+                            >
+                              📌
+                            </span>
+                          )}
+                          {s.kind === 'group' && (
+                            <span className="kind-badge" title={tr('محادثة قروب', 'Group chat')}>
+                              {tr('قروب', 'Group')}
+                            </span>
+                          )}
+                          <span className="history-text">{s.title}</span>
+                        </span>
+                        <small>
+                          {new Date(s.updated).toLocaleString(prefs.language, {
+                            dateStyle: 'short',
+                            timeStyle: 'short',
+                          })}
+                        </small>
+                      </button>
+                      <div className="history-actions">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          aria-pressed={Boolean(s.pinned)}
+                          title={
+                            s.pinned ? tr('إلغاء التثبيت', 'Unpin chat') : tr('تثبيت المحادثة', 'Pin chat')
+                          }
+                          aria-label={
+                            s.pinned ? tr('إلغاء التثبيت', 'Unpin chat') : tr('تثبيت المحادثة', 'Pin chat')
+                          }
+                          onClick={() => void handleTogglePinChat(s.id)}
+                        >
+                          📌
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          title={tr('إعادة تسمية', 'Rename chat')}
+                          aria-label={tr('إعادة تسمية', 'Rename chat')}
+                          onClick={() => startRename(s)}
+                        >
+                          ✎
+                        </button>
+                      </div>
+                    </>
                   )}
-                  <span className="history-text">{s.title}</span>
-                </span>
-                <small>
-                  {new Date(s.updated).toLocaleString(prefs.language, {
-                    dateStyle: 'short',
-                    timeStyle: 'short',
-                  })}
-                </small>
-              </button>
-            ))
+                </div>
+              )
+            })
           )}
         </div>
         {reviews.length > 0 && (
@@ -548,6 +730,10 @@ function App() {
             busy={busy}
             now={now}
             snap={snap}
+            images={images}
+            onAddImages={handleAddImages}
+            onRemoveImage={handleRemoveImage}
+            onResetSessions={() => void handleResetSessions()}
             focusKey={groupFocusKey}
             newChatSwitcher={newChatSwitcher}
             onOpenFiles={() => open('files')}

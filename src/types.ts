@@ -40,6 +40,9 @@ export type SessionState = {
 export type SkillInfo = { name: string; description: string; path: string }
 export type GroupSkill = { name: string; content: string }
 export type Quote = { turn: number; author: 'user' | Id; excerpt: string }
+export type ImageMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+export type StoredImage = { id: string; name: string; mime: ImageMime; bytes: number }
+export type ImageAttachment = StoredImage & { preview: string }
 export type SendGroupOptions = {
   kind?: ChatKind
   groupOrder?: GroupOrder
@@ -48,9 +51,11 @@ export type SendGroupOptions = {
   skill?: GroupSkill
   clearSkill?: boolean
   quote?: Quote
+  imageIds?: string[]
 }
 export type Turn = {
   attachment?: { name: string; paths: string[]; digest: string }
+  images?: StoredImage[]
   question: string
   config: Config
   stages: Reply[][]
@@ -64,6 +69,7 @@ export type Turn = {
 }
 export type Chat = {
   temporary?: boolean
+  pinned?: boolean
   kind?: ChatKind
   groupOrder?: GroupOrder
   groupMode?: GroupMode
@@ -77,7 +83,7 @@ export type Chat = {
   title: string
   turns: Turn[]
 }
-export type Entry = { id: string; title: string; updated: number; kind?: ChatKind }
+export type Entry = { id: string; title: string; updated: number; kind?: ChatKind; pinned?: boolean }
 export type State = { chat: Chat; running: boolean }
 export interface Bridge extends ProjectAPI, Extras {
   init(): Promise<{ tools: Tool[]; models: Catalog; config: Config; list: Entry[]; current?: State }>
@@ -101,9 +107,15 @@ export interface Bridge extends ProjectAPI, Extras {
   stop(id?: Id): Promise<void>
   skip(id?: Id): Promise<void>
   pin(chatId: string, item: PinnedMessage): Promise<PinnedMessage[]>
+  renameChat(id: string, title: string): Promise<void>
+  togglePinChat(id: string): Promise<boolean>
+  resetSessions(id: string): Promise<Chat>
   exportSpec(chatId: string): Promise<boolean>
   attachFiles(paths: string[]): Promise<Snapshot>
   pickLooseFiles(): Promise<Snapshot | null>
+  stageImage(input: { name: string; mime: ImageMime; base64: string }): Promise<ImageAttachment>
+  stageImageFiles(paths: string[]): Promise<ImageAttachment[]>
+  pickImages(): Promise<ImageAttachment[]>
   getFilePath(file: File): string
   listSkills(): Promise<SkillInfo[]>
   loadSkill(path?: string): Promise<GroupSkill | null>

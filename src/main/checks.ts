@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Checks, Review } from '../types'
 import { CHECKS_TIMEOUT_MS, CHECK_LOG_CHARS, SAVED_CHECK_LOG_CHARS } from '../limits.ts'
+import { tr } from './locale.ts'
 type Git = (dir: string, argv: string[]) => Promise<string>
 const exists = async (p: string) =>
   access(p).then(
@@ -48,7 +49,12 @@ export async function runTests(r: Review, git: Git, signal: AbortSignal): Promis
   let command = ''
   const skip = (log: string): Checks => ({ status: 'skipped', log, command })
   if (r.state !== 'pending' || process.platform !== 'darwin' || !(await exists('/usr/bin/sandbox-exec')))
-    return skip('يلزم Worktree قيد المراجعة وعزل macOS')
+    return skip(
+      tr(
+        'يلزم Worktree قيد المراجعة وعزل macOS',
+        'A pending review worktree and macOS sandboxing are required',
+      ),
+    )
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'majlis-tests-')))
   try {
     const tree = r.worktree
@@ -65,14 +71,14 @@ export async function runTests(r: Review, git: Git, signal: AbortSignal): Promis
         'HEAD',
       ])) !== r.patch
     )
-      return skip('تغيّرت ملفات المراجعة')
+      return skip(tr('تغيّرت ملفات المراجعة', 'Review files changed'))
     const files = (await git(tree, ['ls-files', '-z'])).split('\0')
     if (files.some((x) => x.startsWith('.env') || /(^|\/)\.env($|\.)/.test(x)))
-      return skip('يوجد ملف بيئة متتبع في المشروع')
+      return skip(tr('يوجد ملف بيئة متتبع في المشروع', 'Tracked environment file found in project'))
     await git(tree, ['checkout-index', '--all', '--prefix=' + temp + '/'])
     for (const path of ['package.json', 'node_modules'])
       if ((await lstat(join(temp, path)).catch(() => undefined))?.isSymbolicLink())
-        return skip('رابط رمزي غير مدعوم')
+        return skip(tr('رابط رمزي غير مدعوم', 'Unsupported symlink'))
     let argv: [string, ...string[]]
     if (
       files.includes('package.json') &&
@@ -88,14 +94,20 @@ export async function runTests(r: Review, git: Git, signal: AbortSignal): Promis
         ...(files.some((x) => x.startsWith('tests/')) ? ['-s', 'tests'] : []),
       ]
     } else if (files.some((x) => /\.test\.[cm]?js$/.test(x))) argv = ['node', '--test']
-    else return { ...skip('لم يتم العثور على اختبارات Node أو Python مدعومة'), reason: 'empty' }
+    else
+      return {
+        ...skip(
+          tr('لم يتم العثور على اختبارات Node أو Python مدعومة', 'No supported Node or Python tests found'),
+        ),
+        reason: 'empty',
+      }
     command = argv.join(' ')
     const path = ['/usr/local/bin', '/opt/homebrew/bin', '/usr/bin', '/bin']
     const bins = await Promise.all(
       path.map(async (p) => ((await exists(join(p, argv[0]))) ? join(p, argv[0]) : '')),
     )
     const bin = bins.find(Boolean)
-    if (!bin) return skip('أداة الاختبار غير مثبّتة')
+    if (!bin) return skip(tr('أداة الاختبار غير مثبّتة', 'Test runner is not installed'))
     const profile = `(version 1)
 (deny default)
 (import "system.sb")
@@ -147,7 +159,7 @@ export async function runTests(r: Review, git: Git, signal: AbortSignal): Promis
       }
       proc.once('error', () => {
         finish()
-        resolve(skip('تعذّر تشغيل الاختبارات المعزولة'))
+        resolve(skip(tr('تعذّر تشغيل الاختبارات المعزولة', 'Could not run sandboxed tests')))
       })
       proc.once('close', (code) => {
         finish()
@@ -156,7 +168,7 @@ export async function runTests(r: Review, git: Git, signal: AbortSignal): Promis
       })
     })
   } catch {
-    return skip('تعذّر تجهيز نسخة الاختبار')
+    return skip(tr('تعذّر تجهيز نسخة الاختبار', 'Could not prepare test copy'))
   } finally {
     await rm(temp, { recursive: true, force: true })
   }

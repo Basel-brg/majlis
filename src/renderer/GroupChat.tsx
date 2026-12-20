@@ -8,6 +8,8 @@ import type {
   GroupRoles,
   GroupSkill,
   Id,
+  ImageAttachment,
+  ImageMime,
   PinnedMessage,
   Quote,
   Reply,
@@ -17,6 +19,7 @@ import type {
 import { textDir } from '../direction.ts'
 import {
   COPY_FEEDBACK_MS,
+  MAX_IMAGES_PER_MESSAGE,
   MAX_MESSAGE_CHARS,
   MAX_QUOTE_EXCERPT_CHARS,
   MAX_ROLE_CHARS,
@@ -35,6 +38,44 @@ const APPROX_BYTES_PER_TOKEN = 4000
 const MAX_DISCUSSION_STAGES = 3
 const MIN_REPLIES_FOR_ROUND = 2
 const MAX_PREVIEW_FILES = 3
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
+
+const MIME_EXT: Record<ImageMime, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+}
+
+function isImageMime(mime: string): mime is ImageMime {
+  return mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp' || mime === 'image/gif'
+}
+
+function isImagePath(filePath: string): boolean {
+  const dot = filePath.lastIndexOf('.')
+  if (dot < 0) return false
+  return IMAGE_EXTENSIONS.has(filePath.slice(dot).toLowerCase())
+}
+
+function formatKb(bytes: number): number {
+  return Math.max(1, Math.round(bytes / BYTES_PER_KIB))
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        reject(new Error('Could not read image data'))
+        return
+      }
+      const comma = reader.result.indexOf(',')
+      resolve(comma >= 0 ? reader.result.slice(comma + 1) : reader.result)
+    }
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read image file'))
+    reader.readAsDataURL(file)
+  })
+}
 
 const MENTION_TAG: Record<Id, string> = {
   codex: '@codex',
@@ -150,6 +191,32 @@ function getRolePresets(): { label: string; roles: GroupRoles }[] {
   ]
 }
 
+function getBrainstormRoles(): GroupRoles {
+  return {
+    codex: tr(
+      'مبتكر أفكار — اقترح زوايا جريئة وحلولاً غير تقليدية',
+      'Idea generator — propose bold angles and unconventional solutions',
+    ),
+    claude: tr(
+      'مطور الأفكار — ابنِ على أفكار الآخرين وحسّنها عملياً',
+      'Idea builder — expand on others’ ideas and refine them practically',
+    ),
+    agy: tr(
+      'ناقد بنّاء — اكشف نقاط القوة والفرص المخفية والمخاطر',
+      'Constructive critic — spot strengths, hidden opportunities, and risks',
+    ),
+  }
+}
+
+function pickActiveRoles(roles: GroupRoles, activeIds: Id[]): GroupRoles {
+  const next: GroupRoles = {}
+  for (const id of activeIds) {
+    const value = roles[id]
+    if (value) next[id] = value
+  }
+  return next
+}
+
 type Props = {
   api: Bridge
   chat: Chat
@@ -169,6 +236,10 @@ type Props = {
   busy: boolean
   now: number
   snap?: Snapshot
+  images: ImageAttachment[]
+  onAddImages: (imgs: ImageAttachment[]) => void
+  onRemoveImage: (id: string) => void
+  onResetSessions: () => void
   focusKey?: string
   newChatSwitcher?: React.ReactNode
   onOpenFiles: () => void
@@ -512,6 +583,10 @@ export function GroupChat({
   busy,
   now,
   snap,
+  images,
+  onAddImages,
+  onRemoveImage,
+  onResetSessions,
   focusKey,
   newChatSwitcher,
   onOpenFiles,
@@ -536,6 +611,7 @@ export function GroupChat({
   const [pinsExpanded, setPinsExpanded] = useState(false)
   const [specSaved, setSpecSaved] = useState(false)
   const [exportingSpec, setExportingSpec] = useState(false)
+  const [applyingPreset, setApplyingPreset] = useState(false)
   const [dragActive, setDragActive] = useState(false)
   const [attaching, setAttaching] = useState(false)
   const [flashKey, setFlashKey] = useState('')
@@ -588,13 +664,16 @@ export function GroupChat({
   }, [chat.turns, busy])
 
   const repliedAgents = new Set<Id>()
+  let totalTokens = 0
   for (const turn of chat.turns) {
     for (const stage of turn.stages) {
       for (const r of stage) {
         if (isReady(r)) repliedAgents.add(r.id)
+        if (typeof r.tokens === 'number' && r.tokens > 0) totalTokens += r.tokens
       }
     }
   }
+  const hasAnySession = Object.keys(chat.sessions ?? {}).length > 0
   const canSummarize = !busy && repliedAgents.size >= MIN_REPLIES_FOR_ROUND
   const lastTurn = chat.turns.at(-1)
   const lastTurnIndex = chat.turns.length - 1
@@ -668,6 +747,129 @@ export function GroupChat({
     }
   }
 
+  const handlePickImages = async () => {
+    if (busy || attaching) return
+    if (images.length >= MAX_IMAGES_PER_MESSAGE) {
+      onError(
+        tr(
+          `الحد الأقصى للصور في الرسالة الواحدة هو ${MAX_IMAGES_PER_MESSAGE}.`,
+          `Maximum of ${MAX_IMAGES_PER_MESSAGE} images per message.`,
+        ),
+      )
+      return
+    }
+    setAttaching(true)
+    try {
+      const picked = await api.pickImages()
+      if (picked.length > 0) {
+        const remaining = MAX_IMAGES_PER_MESSAGE - images.length
+        onAddImages(picked.slice(0, remaining))
+        if (picked.length > remaining) {
+          onError(
+            tr(
+              `تم إرفاق أول ${remaining} صور فقط (الحد الأقصى ${MAX_IMAGES_PER_MESSAGE}).`,
+              `Attached only the first ${remaining} images (max ${MAX_IMAGES_PER_MESSAGE}).`,
+            ),
+          )
+        }
+      }
+    } catch (e) {
+      onError(errorText(e))
+    } finally {
+      setAttaching(false)
+    }
+  }
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData.items)
+    const imageFiles: { file: File; mime: ImageMime }[] = []
+    for (const item of items) {
+      if (item.kind !== 'file' || !isImageMime(item.type)) continue
+      const file = item.getAsFile()
+      if (file) imageFiles.push({ file, mime: item.type })
+    }
+    if (!imageFiles.length) return
+    e.preventDefault()
+    if (busy || attaching) return
+    const remaining = MAX_IMAGES_PER_MESSAGE - images.length
+    if (remaining <= 0) {
+      onError(
+        tr(
+          `الحد الأقصى للصور في الرسالة الواحدة هو ${MAX_IMAGES_PER_MESSAGE}.`,
+          `Maximum of ${MAX_IMAGES_PER_MESSAGE} images per message.`,
+        ),
+      )
+      return
+    }
+    const batch = imageFiles.slice(0, remaining)
+    const dropped = imageFiles.length - batch.length
+    setAttaching(true)
+    void (async () => {
+      try {
+        const staged: ImageAttachment[] = []
+        const stamp = Date.now()
+        for (const [idx, entry] of batch.entries()) {
+          const base64 = await readFileAsBase64(entry.file)
+          const name = entry.file.name.trim() || `image-${stamp}-${idx + 1}.${MIME_EXT[entry.mime]}`
+          staged.push(await api.stageImage({ name, mime: entry.mime, base64 }))
+        }
+        if (staged.length > 0) onAddImages(staged)
+        if (dropped > 0) {
+          onError(
+            tr(
+              `تم إرفاق أول ${remaining} صور فقط (الحد الأقصى ${MAX_IMAGES_PER_MESSAGE}).`,
+              `Attached only the first ${remaining} images (max ${MAX_IMAGES_PER_MESSAGE}).`,
+            ),
+          )
+        }
+      } catch (err) {
+        onError(errorText(err))
+      } finally {
+        setAttaching(false)
+      }
+    })()
+  }
+
+  const applyBrainstormPreset = async () => {
+    if (busy || applyingPreset) return
+    setApplyingPreset(true)
+    try {
+      onGroupModeChange('sequential')
+      onGroupOrderChange('rotate')
+      onGroupRolesChange(pickActiveRoles(getBrainstormRoles(), config.active))
+      try {
+        const skills = await api.listSkills()
+        const match =
+          skills.find((s) => s.name.toLowerCase() === 'brainstorming') ??
+          skills.find((s) => s.name.toLowerCase().includes('brainstorm'))
+        if (match) {
+          const loaded = await api.loadSkill(match.path)
+          if (loaded) onSkillChange(loaded)
+        }
+      } catch {
+        // Optional auto-load: ignore missing local skill directories.
+      }
+      textareaRef.current?.focus()
+    } finally {
+      setApplyingPreset(false)
+    }
+  }
+
+  const applyReviewPreset = () => {
+    if (busy || applyingPreset) return
+    const engineering = getRolePresets()[0]
+    onGroupModeChange('sequential')
+    onGroupRolesChange(engineering ? pickActiveRoles(engineering.roles, config.active) : {})
+    textareaRef.current?.focus()
+  }
+
+  const applyParallelPreset = () => {
+    if (busy || applyingPreset) return
+    onGroupModeChange('parallel')
+    onGroupRolesChange({})
+    textareaRef.current?.focus()
+  }
+
   const hasDraggedFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes('Files')
 
   const handleDragEnter = (e: React.DragEvent) => {
@@ -699,10 +901,44 @@ export function GroupChat({
       .map((f) => api.getFilePath(f))
       .filter((p) => p.length > 0)
     if (!paths.length) return
+    const imagePaths = paths.filter(isImagePath)
+    const filePaths = paths.filter((p) => !isImagePath(p))
     setAttaching(true)
-    api
-      .attachFiles(paths)
-      .then((attached) => onAttachSnapshot(attached))
+    const tasks: Promise<void>[] = []
+    if (imagePaths.length > 0) {
+      const remaining = MAX_IMAGES_PER_MESSAGE - images.length
+      if (remaining <= 0) {
+        onError(
+          tr(
+            `الحد الأقصى للصور في الرسالة الواحدة هو ${MAX_IMAGES_PER_MESSAGE}.`,
+            `Maximum of ${MAX_IMAGES_PER_MESSAGE} images per message.`,
+          ),
+        )
+      } else {
+        const batch = imagePaths.slice(0, remaining)
+        tasks.push(
+          api.stageImageFiles(batch).then((staged) => {
+            if (staged.length > 0) onAddImages(staged)
+            if (imagePaths.length > remaining) {
+              onError(
+                tr(
+                  `تم إرفاق أول ${remaining} صور فقط (الحد الأقصى ${MAX_IMAGES_PER_MESSAGE}).`,
+                  `Attached only the first ${remaining} images (max ${MAX_IMAGES_PER_MESSAGE}).`,
+                ),
+              )
+            }
+          }),
+        )
+      }
+    }
+    if (filePaths.length > 0) {
+      tasks.push(api.attachFiles(filePaths).then((attached) => onAttachSnapshot(attached)))
+    }
+    if (!tasks.length) {
+      setAttaching(false)
+      return
+    }
+    Promise.all(tasks)
       .catch((err) => onError(errorText(err)))
       .finally(() => setAttaching(false))
   }
@@ -727,8 +963,8 @@ export function GroupChat({
             <span aria-hidden="true">📎</span>
             <strong>
               {tr(
-                'أفلت الملفات هنا لإرفاقها (كود، نصوص، PDF، DOCX)',
-                'Drop files here to attach (code, text, PDF, DOCX)',
+                'أفلت الصور أو الملفات هنا لإرفاقها (صور، كود، نصوص، PDF، DOCX)',
+                'Drop images or files here to attach (images, code, text, PDF, DOCX)',
               )}
             </strong>
           </div>
@@ -762,6 +998,15 @@ export function GroupChat({
             <h1 className="group-title" dir={textDir(chat.title || '')}>
               {chat.title || tr('قروب جديد', 'New group')}
             </h1>
+            {totalTokens > 0 && (
+              <span
+                className="tokens-badge"
+                dir="ltr"
+                title={tr('إجمالي التوكنات المستخدمة في القروب', 'Total tokens used in this group')}
+              >
+                ~{totalTokens.toLocaleString()} tokens
+              </span>
+            )}
             {activeSkill && (
               <span className="skill-badge">
                 <button
@@ -787,8 +1032,17 @@ export function GroupChat({
           <div className="group-participants" aria-label={tr('المشاركون', 'Participants')}>
             {config.active.map((id) => {
               const role = groupRoles[id]?.trim()
+              const hasSession = Boolean(chat.sessions?.[id]?.id)
+              const sessionLabel = hasSession
+                ? tr('جلسة مستمرة', 'Persistent session active')
+                : tr('جلسة جديدة', 'New session')
               return (
                 <span key={id} className={`participant-pill pill-${id}`}>
+                  <span
+                    className={hasSession ? 'session-dot active' : 'session-dot'}
+                    title={sessionLabel}
+                    aria-label={sessionLabel}
+                  />
                   <Brand id={id} />
                   {role && (
                     <span className="role-tag" dir={textDir(role)} title={role}>
@@ -885,6 +1139,11 @@ export function GroupChat({
           {!chat.temporary && (
             <button disabled={busy} onClick={onOpenSaveDecision}>
               {tr('◇ حفظ القرار', '◇ Save decision')}
+            </button>
+          )}
+          {chat.id && !chat.temporary && hasAnySession && (
+            <button disabled={busy} onClick={onResetSessions}>
+              {tr('↺ تصفير الجلسات', '↺ Reset sessions')}
             </button>
           )}
           <button disabled={busy || exportingSpec || !chat.id} onClick={() => void handleExportSpec()}>
@@ -1001,6 +1260,52 @@ export function GroupChat({
                 'Agents reply one after another so each reads what others said and builds on it. Use @mentions to target specific agents or attach a Skill.',
               )}
             </p>
+            <div className="preset-grid" role="group" aria-label={tr('قوالب جاهزة للقروب', 'Group presets')}>
+              <button
+                type="button"
+                className="preset-card"
+                disabled={busy || applyingPreset}
+                onClick={() => void applyBrainstormPreset()}
+              >
+                <span className="preset-title">{tr('💡 غرفة عصف ذهني', '💡 Brainstorming Room')}</span>
+                <small>
+                  {tr(
+                    'متتابع · تدوير تلقائي · أدوار إبداعية (+Skill محلي)',
+                    'Sequential · Auto-rotate · Creative roles (+local skill)',
+                  )}
+                </small>
+              </button>
+              <button
+                type="button"
+                className="preset-card"
+                disabled={busy || applyingPreset}
+                onClick={applyReviewPreset}
+              >
+                <span className="preset-title">{tr('🛡 مراجعة كود وأمان', '🛡 Code & Security Review')}</span>
+                <small>
+                  {tr(
+                    'متتابع · فريق هندسي (معماري، أمان، منتج)',
+                    'Sequential · Engineering team (Architect, Security, UX)',
+                  )}
+                </small>
+              </button>
+              <button
+                type="button"
+                className="preset-card"
+                disabled={busy || applyingPreset}
+                onClick={applyParallelPreset}
+              >
+                <span className="preset-title">
+                  {tr('⚡ مقارنة سريعة متوازية', '⚡ Quick Parallel Compare')}
+                </span>
+                <small>
+                  {tr(
+                    'متوازي · بلا أدوار · ردود فورية جنباً إلى جنب',
+                    'Parallel · No roles · Fast side-by-side answers',
+                  )}
+                </small>
+              </button>
+            </div>
             <label className="temporary">
               <input
                 type="checkbox"
@@ -1090,6 +1395,16 @@ export function GroupChat({
                       {tr('ملفات مرفقة ·', 'Attached ·')} {turn.attachment.name} (
                       {turn.attachment.paths.length})
                     </small>
+                  )}
+
+                  {turn.images && turn.images.length > 0 && (
+                    <div className="bubble-images" aria-label={tr('الصور المرفقة', 'Attached images')}>
+                      {turn.images.map((img) => (
+                        <span key={img.id} className="bubble-image-chip" title={img.name} dir="ltr">
+                          {`🖼 ${img.name} · ${formatKb(img.bytes)} KB`}
+                        </span>
+                      ))}
+                    </div>
                   )}
 
                   <div className="bubble-body" dir={textDir(turn.question)}>
@@ -1267,6 +1582,30 @@ export function GroupChat({
       )}
 
       <div className="compose group-composer">
+        {images.length > 0 && (
+          <div className="image-strip" role="region" aria-label={tr('الصور المرفقة', 'Staged images')}>
+            {images.map((img) => (
+              <div key={img.id} className="image-thumb" title={img.name}>
+                <img src={img.preview} alt={img.name} />
+                <div className="image-thumb-info">
+                  <span className="image-thumb-name" dir="ltr">
+                    {img.name}
+                  </span>
+                  <small dir="ltr">{formatKb(img.bytes)} KB</small>
+                </div>
+                <button
+                  type="button"
+                  className="image-thumb-remove"
+                  disabled={busy}
+                  aria-label={tr(`إزالة ${img.name}`, `Remove ${img.name}`)}
+                  onClick={() => onRemoveImage(img.id)}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         {snap && (
           <div className="attach-bar" role="region" aria-label={tr('الملفات المرفقة', 'Attached files')}>
             <div className="attach-info" title={snap.files.map((f) => f.path).join(' · ')}>
@@ -1351,6 +1690,7 @@ export function GroupChat({
           }
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}
+          onPaste={handlePaste}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
@@ -1377,6 +1717,19 @@ export function GroupChat({
 
           <button type="button" disabled={busy || attaching} onClick={() => void handlePickLoose()}>
             {attaching ? tr('جارٍ الإرفاق…', 'Attaching…') : tr('📎 ملفات', '📎 Attach files')}
+          </button>
+
+          <button
+            type="button"
+            disabled={busy || attaching || images.length >= MAX_IMAGES_PER_MESSAGE}
+            title={tr(
+              `إرفاق صور (أو لصق ⌘V) — الحد الأقصى ${MAX_IMAGES_PER_MESSAGE}`,
+              `Attach images (or paste ⌘V) — max ${MAX_IMAGES_PER_MESSAGE}`,
+            )}
+            onClick={() => void handlePickImages()}
+          >
+            {tr('🖼 صور', '🖼 Images')}
+            {images.length > 0 && ` (${images.length})`}
           </button>
 
           <button disabled={busy} onClick={onOpenSettings}>

@@ -2,13 +2,14 @@ import { decode } from './events.ts'
 import { z } from 'zod'
 import { limitMessage } from './errors.ts'
 import { sessionIdSchema } from './schemas.ts'
+import { tr } from './locale.ts'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import type { Choice, Id } from '../types'
+import type { Choice, Id, ImageMime } from '../types'
 import {
   DEFAULT_RUN_TIMEOUT_MS,
   STATUS_TIMEOUT_MS,
@@ -158,7 +159,8 @@ const args = {
     '--disable-slash-commands',
   ],
 }
-export type RunSession = { persist?: boolean; resumeId?: string; cwd?: string }
+export type RunImage = { path: string; mime: ImageMime; base64: string; name: string }
+export type RunSession = { persist?: boolean; resumeId?: string; cwd?: string; images?: RunImage[] }
 const SESSION_MISSING_RE =
   /session.*not found|conversation.*not found|no conversation found|thread.*not found|invalid session|unknown session|could not find session/i
 export function isSessionMissingError(error: string): boolean {
@@ -188,19 +190,33 @@ export function argumentsFor(id: Id, { model, effort }: Choice, session?: RunSes
       else flags.push('--effort', effort)
     }
   }
+  const hasImages = (session?.images?.length ?? 0) > 0
+  const codexImages =
+    hasImages && id === 'codex' ? (session?.images ?? []).flatMap((img) => ['-i', img.path]) : []
+  const claudeInput = hasImages && id === 'claude' ? ['--input-format', 'stream-json'] : []
   const resumeId = session?.resumeId !== undefined ? sessionIdSchema.parse(session.resumeId) : undefined
   if (resumeId !== undefined) {
-    if (id === 'codex') return [...codexResume, ...flags, resumeId, '-']
+    if (id === 'codex') return [...codexResume, ...flags, ...codexImages, resumeId, '-']
     if (id === 'claude')
-      return [...args.claude.filter((a) => a !== '--no-session-persistence'), '--resume', resumeId, ...flags]
+      return [
+        ...args.claude.filter((a) => a !== '--no-session-persistence'),
+        ...claudeInput,
+        '--resume',
+        resumeId,
+        ...flags,
+      ]
     return [...args.agy, '--resume', resumeId, ...flags]
   }
   if (session?.persist) {
-    if (id === 'codex') return [...args.codex.slice(0, -1).filter((a) => a !== '--ephemeral'), ...flags, '-']
-    if (id === 'claude') return [...args.claude.filter((a) => a !== '--no-session-persistence'), ...flags]
+    if (id === 'codex')
+      return [...args.codex.slice(0, -1).filter((a) => a !== '--ephemeral'), ...flags, ...codexImages, '-']
+    if (id === 'claude')
+      return [...args.claude.filter((a) => a !== '--no-session-persistence'), ...claudeInput, ...flags]
     return [...args.agy, ...flags]
   }
-  return id === 'codex' ? [...args.codex.slice(0, -1), ...flags, '-'] : [...args[id], ...flags]
+  if (id === 'codex') return [...args.codex.slice(0, -1), ...flags, ...codexImages, '-']
+  if (id === 'claude') return [...args.claude, ...claudeInput, ...flags]
+  return [...args.agy, ...flags]
 }
 export async function run(
   id: Id,
@@ -213,7 +229,7 @@ export async function run(
   session?: RunSession,
 ) {
   const { bin } = await discover(id)
-  if (!bin) throw Error('تعذّر العثور على الأداة')
+  if (!bin) throw Error(tr('تعذّر العثور على الأداة', 'Could not find the CLI tool'))
   signal.throwIfAborted()
   const persistentCwd = session?.cwd
   const cwd = persistentCwd ?? (await mkdtemp(join(tmpdir(), 'majlis-')))
@@ -259,24 +275,56 @@ export async function run(
         if (event.text !== undefined) answer = event.append ? answer + event.text : event.text
         if (answer && prev !== answer && !failed) update(answer)
       })
-      p.stdin.end(
-        id === 'agy'
-          ? JSON.stringify({ event: 'user', message: { content: question } }) + '\n'
-          : question + '\n',
-      )
+      const images = session?.images
+      const payload =
+        id === 'claude' && images?.length
+          ? JSON.stringify({
+              type: 'user',
+              message: {
+                role: 'user',
+                content: [
+                  ...images.map((img) => ({
+                    type: 'image',
+                    source: { type: 'base64', media_type: img.mime, data: img.base64 },
+                  })),
+                  { type: 'text', text: question },
+                ],
+              },
+            }) + '\n'
+          : id === 'agy'
+            ? JSON.stringify({
+                event: 'user',
+                message: images?.length
+                  ? {
+                      content: question,
+                      images: images.map((img) => ({
+                        mime_type: img.mime,
+                        data: img.base64,
+                        path: img.path,
+                      })),
+                    }
+                  : { content: question },
+              }) + '\n'
+            : question + '\n'
+      p.stdin.end(payload)
       const code = await exit
       lines.close()
-      if (signal.aborted) throw Error('توقف الطلب')
-      if (timed) throw Error('انتهت مهلة الرد')
+      if (signal.aborted) throw Error(tr('توقف الطلب', 'Request stopped'))
+      if (timed) throw Error(tr('انتهت مهلة الرد', 'Reply timed out'))
       if (code !== 0 || failed || !answer) {
         const limited = limitMessage(id, error)
         if (limited) throw Error(limited)
         if (session?.resumeId !== undefined && isSessionMissingError(error)) throw Error('Session not found')
         if (/authenticat|login|log in|sign in|unauthorized|401/i.test(error))
-          throw Error('يلزم تسجيل الدخول من الطرفية')
+          throw Error(tr('يلزم تسجيل الدخول من الطرفية', 'Sign in from the terminal first'))
         if (/model|effort|unsupported|reasoning/i.test(error))
-          throw Error('تحقق من إتاحة الموديل ومستوى التفكير لحسابك')
-        throw Error('تعذّر إكمال الرد (' + code + ')')
+          throw Error(
+            tr(
+              'تحقق من إتاحة الموديل ومستوى التفكير لحسابك',
+              'Check that this model and effort level are available for your account',
+            ),
+          )
+        throw Error(tr('تعذّر إكمال الرد (' + code + ')', 'Could not finish reply (' + code + ')'))
       }
       return { answer, tokens, sessionId }
     } finally {

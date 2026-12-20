@@ -25,6 +25,12 @@ export const MAX_ATTACHMENT_TOTAL_BYTES = 1024 * KIB
 export const SOFT_ATTACHMENT_WARN_BYTES = 256 * KIB
 export const MAX_ATTACHMENT_FILES = 40
 
+/** Image attachment limits (paste, drag-drop, and picker). */
+export const MAX_IMAGES_PER_MESSAGE = 4
+export const MAX_IMAGE_BYTES = 5 * 1024 * KIB
+/** Maximum length for a renamed chat title. */
+export const MAX_TITLE_CHARS = 120
+
 /** Past questions and answers sent back to each model as context. */
 export const CONTEXT_BUDGET_CHARS = 24000
 /** Total reply budget sent to the summarizer for a full group conversation. */

@@ -2,7 +2,7 @@ import { dialog, shell, type BrowserWindow } from 'electron'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { location } from './schemas'
+import { chatSchema, location, readJson } from './schemas'
 import { snapshotDatabase } from './database'
 import { removeHistory, restoreMissing } from './restore'
 import type { Services } from './services'
@@ -11,6 +11,7 @@ export function privacy(
   win: BrowserWindow,
   dir: string,
   forget: () => void,
+  onImagesCleanup?: (chatId?: string, imageIds?: string[]) => Promise<void>,
 ) {
   const confirm = (message: string, action: string) =>
     dialog.showMessageBoxSync(win, {
@@ -80,11 +81,25 @@ export function privacy(
             )
           )
             return false
+          const imageIds =
+            request.op === 'chat'
+              ? (() => {
+                  try {
+                    const row = db.prepare('SELECT data FROM chats WHERE id=?').get(request.id)
+                    if (typeof row?.data !== 'string') return []
+                    const parsed = readJson(chatSchema, row.data)
+                    return parsed.turns.flatMap((t) => t.images?.map((img) => img.id) ?? [])
+                  } catch {
+                    return []
+                  }
+                })()
+              : undefined
           removeHistory(db, request.op === 'chat' ? request.id : undefined)
           await rm(request.op === 'chat' ? join(dir, 'group-cwd', request.id) : join(dir, 'group-cwd'), {
             recursive: true,
             force: true,
           })
+          await onImagesCleanup?.(request.op === 'chat' ? request.id : undefined, imageIds)
           if (request.op === 'clear') forget()
           return true
         }

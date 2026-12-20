@@ -1,7 +1,14 @@
 import { z } from 'zod'
 import { storedConfig, member, choice } from './catalog.ts'
 import { reportSchema } from './council.ts'
-import { MAX_PINS, MAX_QUOTE_EXCERPT_CHARS, MAX_ROLE_CHARS, MAX_SKILL_CHARS } from '../limits.ts'
+import {
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_PINS,
+  MAX_QUOTE_EXCERPT_CHARS,
+  MAX_ROLE_CHARS,
+  MAX_SKILL_CHARS,
+} from '../limits.ts'
 const str = z.string(),
   time = z.number().nonnegative(),
   uuid = z.string().uuid()
@@ -31,6 +38,13 @@ export const pinnedMessageSchema = z.object({
   author: z.union([z.literal('user'), member]),
   excerpt: z.string().trim().min(1).max(MAX_QUOTE_EXCERPT_CHARS),
 })
+export const imageMimeSchema = z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+export const storedImageSchema = z.object({
+  id: uuid,
+  name: z.string().trim().min(1).max(200),
+  mime: imageMimeSchema,
+  bytes: z.number().int().positive().max(MAX_IMAGE_BYTES),
+})
 export const chatKindSchema = z.enum(['council', 'group'])
 export const groupOrderSchema = z.enum(['rotate', 'fixed'])
 export const groupModeSchema = z.enum(['sequential', 'parallel'])
@@ -52,6 +66,7 @@ const turn = z
     config: storedConfig,
     stages: z.array(z.array(reply)),
     attachment: z.object({ name: str, paths: z.array(str), digest: str }).optional(),
+    images: z.array(storedImageSchema).max(MAX_IMAGES_PER_MESSAGE).optional(),
     mentions: z.array(member).max(3).optional(),
     order: z.array(member).max(3).optional(),
     quote: quoteSchema.optional(),
@@ -64,6 +79,7 @@ const turn = z
 export const chatSchema = z
   .object({
     temporary: z.literal(false).optional(),
+    pinned: z.boolean().optional(),
     kind: chatKindSchema.optional(),
     groupOrder: groupOrderSchema.optional(),
     groupMode: groupModeSchema.optional(),

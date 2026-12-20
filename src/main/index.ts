@@ -15,18 +15,26 @@ import { reviews, attachment } from './reviews'
 import { openStore } from './storage'
 import { diagnose, initLog } from './diagnostics'
 import { listLocalSkills, readSkillFile } from './skills'
+import { createImageStore } from './images'
 import {
   chatKindSchema,
   groupModeSchema,
   groupOrderSchema,
   groupRolesSchema,
   groupSkillSchema,
+  imageMimeSchema,
   pinnedMessageSchema,
   quoteSchema,
 } from './schemas'
 import { specMarkdown } from './extra'
 import { tr } from './locale.ts'
-import { MAX_MESSAGE_CHARS, MAX_PINS } from '../limits.ts'
+import {
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_MESSAGE_CHARS,
+  MAX_PINS,
+  MAX_TITLE_CHARS,
+} from '../limits.ts'
 function normalizeRoles(roles?: GroupRoles): GroupRoles | undefined {
   if (!roles) return undefined
   const cleaned: GroupRoles = {}
@@ -56,8 +64,11 @@ app
       settings,
       saveConfig,
       storeChat: persist,
+      renameChat,
+      togglePinChat,
       search,
     } = openStore(join(dir, 'council.sqlite'))
+    const imageStore = createImageStore(join(dir, 'images'))
     let transient: Chat | undefined
     const load = (id: string): Chat => (transient?.id === id ? structuredClone(transient) : readChat(id))
     function storeChat(chat: Chat) {
@@ -97,14 +108,19 @@ app
     function handle(channel: string, fn: (arg: unknown) => unknown) {
       ipcMain.handle(channel, async (e, arg) => {
         if (e.senderFrame !== win.webContents.mainFrame) throw Error('Invalid frame')
-        if (locked && !['stop', 'list', 'reviews'].includes(channel)) throw Error('هناك عملية قيد التشغيل')
+        if (locked && !['stop', 'list', 'reviews'].includes(channel))
+          throw Error(tr('هناك عملية قيد التشغيل', 'An operation is already in progress'))
         try {
-          if (['init', 'list', 'pick', 'decisions', 'listSkills', 'pickLooseFiles'].includes(channel))
+          if (
+            ['init', 'list', 'pick', 'decisions', 'listSkills', 'pickLooseFiles', 'pickImages'].includes(
+              channel,
+            )
+          )
             z.undefined().parse(arg)
           return await fn(arg)
         } catch (error) {
           diagnose(channel)
-          if (error instanceof z.ZodError) throw Error('مدخلات غير صالحة')
+          if (error instanceof z.ZodError) throw Error(tr('مدخلات غير صالحة', 'Invalid input'))
           throw error
         }
       })
@@ -120,9 +136,21 @@ app
         locked = value
       },
     }
-    privacy(services, win, dir, () => {
-      transient = undefined
-    })
+    privacy(
+      services,
+      win,
+      dir,
+      () => {
+        transient = undefined
+      },
+      async (chatId, imageIds) => {
+        if (!chatId) {
+          await imageStore.clearAll()
+          return
+        }
+        if (imageIds && imageIds.length > 0) await imageStore.removeIds(imageIds)
+      },
+    )
     connections(services, win)
     history(services, win)
     const { resolveSnapshot, currentRoot } = reviews(services, win)
@@ -141,6 +169,47 @@ app
     })
     handle('stop', (arg) => stop(member.optional().parse(arg)))
     handle('skip', (arg) => skip(member.optional().parse(arg)))
+    handle('renameChat', (arg) => {
+      const { id, title } = z
+        .object({ id: z.string().uuid(), title: z.string().trim().min(1).max(MAX_TITLE_CHARS) })
+        .parse(arg)
+      renameChat(id, title)
+    })
+    handle('togglePinChat', (arg) => togglePinChat(z.string().uuid().parse(arg)))
+    handle('resetSessions', (arg) => {
+      if (council.current) throw Error(tr('انتظر اكتمال الردود', 'Wait for the active run to finish'))
+      const id = z.string().uuid().parse(arg)
+      const chat = load(id)
+      chat.sessions = undefined
+      storeChat(chat)
+      win.webContents.send('state', { chat, running: false })
+      return chat
+    })
+    handle('stageImage', (arg) => {
+      const parsed = z
+        .object({
+          name: z.string().trim().min(1).max(200),
+          mime: imageMimeSchema,
+          base64: z
+            .string()
+            .min(1)
+            .max(Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 256),
+        })
+        .parse(arg)
+      return imageStore.stageBase64(parsed)
+    })
+    handle('stageImageFiles', (arg) => {
+      const parsed = z.array(z.string().min(1).max(4096)).min(1).max(MAX_IMAGES_PER_MESSAGE).parse(arg)
+      return imageStore.stageFiles(parsed)
+    })
+    handle('pickImages', async () => {
+      const picked = await dialog.showOpenDialog(win, {
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+      })
+      if (picked.canceled || picked.filePaths.length === 0) return []
+      return imageStore.stageFiles(picked.filePaths.slice(0, MAX_IMAGES_PER_MESSAGE))
+    })
     handle('listSkills', () => listLocalSkills())
     handle('loadSkill', async (arg) => {
       const requested = z.string().min(1).max(4096).optional().parse(arg)
@@ -213,11 +282,14 @@ app
               skill: groupSkillSchema.optional(),
               clearSkill: z.boolean().optional(),
               quote: quoteSchema.optional(),
+              imageIds: z.array(z.string().uuid()).max(MAX_IMAGES_PER_MESSAGE).optional(),
             })
             .optional(),
         })
         .parse(arg)
       const snap = files ? await resolveSnapshot(files.key, files.paths, files.digest) : undefined
+      const imageIds = group?.imageIds
+      const resolvedImages = imageIds?.length ? await imageStore.resolve(imageIds) : []
       const initialRoles = group?.kind === 'group' ? normalizeRoles(group.groupRoles) : undefined
       const chat: Chat = id
         ? load(id)
@@ -264,6 +336,7 @@ app
         config,
         stages: [],
         quote: chat.kind === 'group' ? group?.quote : undefined,
+        images: resolvedImages.length > 0 ? resolvedImages.map((r) => r.meta) : undefined,
         attachment:
           files && snap
             ? {
@@ -273,7 +346,22 @@ app
               }
             : undefined,
       })
-      start(chat, 'new', undefined, snap)
+      const sessionImages =
+        resolvedImages.length > 0
+          ? resolvedImages.map((r) => ({
+              path: r.path,
+              mime: r.meta.mime,
+              base64: r.base64,
+              name: r.meta.name,
+            }))
+          : undefined
+      const onDone =
+        chat.temporary && imageIds?.length
+          ? () => {
+              void imageStore.removeIds(imageIds).catch(() => diagnose('images'))
+            }
+          : undefined
+      start(chat, 'new', undefined, snap, sessionImages, onDone)
     })
     handle('action', async (arg) => {
       const { op, id, participant, files } = z
@@ -289,7 +377,12 @@ app
       if (op === 'debate' && t.stages.length >= 3) throw Error('Round limit')
       const withFiles = t.attachment && op !== 'summary'
       if (withFiles && files?.digest !== t.attachment?.digest)
-        throw Error('أعد معاينة الملفات نفسها لإعادة المحاولة أو النقاش')
+        throw Error(
+          tr(
+            'أعد معاينة الملفات نفسها لإعادة المحاولة أو النقاش',
+            'Re-preview the same files to retry or debate',
+          ),
+        )
       start(
         chat,
         op,
@@ -321,7 +414,12 @@ app
       }
       if (locked) {
         e.preventDefault()
-        dialog.showMessageBox(win, { message: 'انتظر انتهاء العملية أو أوقف التنفيذ قبل الإغلاق' })
+        dialog.showMessageBox(win, {
+          message: tr(
+            'انتظر انتهاء العملية أو أوقف التنفيذ قبل الإغلاق',
+            'Wait for the operation to finish or stop it before closing',
+          ),
+        })
       }
     })
     win.once('closed', () => {
@@ -334,6 +432,12 @@ app
   })
   .catch(() => {
     diagnose('startup')
-    dialog.showErrorBox('Majlis', 'تعذّر تشغيل المجلس. تحقق من قاعدة البيانات والنسخ الاحتياطية.')
+    dialog.showErrorBox(
+      'Majlis',
+      tr(
+        'تعذّر تشغيل المجلس. تحقق من قاعدة البيانات والنسخ الاحتياطية.',
+        'Could not start Majlis. Check the database and backups.',
+      ),
+    )
     app.quit()
   })
