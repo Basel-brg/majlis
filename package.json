@@ -1,6 +1,6 @@
 {
   "name": "majlis-mac",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "Majlis | Local model council for macOS",
   "main": "out/main/index.cjs",
   "scripts": {
