@@ -16,6 +16,8 @@ import type {
   SkillInfo,
   Snapshot,
   UsageMap,
+  WorkspaceConfig,
+  WorkspaceMode,
 } from '../types'
 import { textDir } from '../direction.ts'
 import {
@@ -258,7 +260,64 @@ type Props = {
   onPin: (item: PinnedMessage) => void
   onAttachSnapshot: (snap: Snapshot) => void
   onClearSnapshot: () => void
+  workspace?: WorkspaceConfig
+  onWorkspaceModeChange: (mode: WorkspaceMode) => void
+  onClearWorkspace: () => void
   onError: (msg: string) => void
+}
+
+export function WorkspaceBar({
+  workspace,
+  busy,
+  onModeChange,
+  onClear,
+}: {
+  workspace: WorkspaceConfig
+  busy: boolean
+  onModeChange: (mode: WorkspaceMode) => void
+  onClear: () => void
+}) {
+  return (
+    <div className="workspace-bar" role="region" aria-label={tr('مجلد العمل', 'Workspace folder')}>
+      <span className="workspace-name" title={workspace.root}>
+        <span aria-hidden="true">📁</span> <span dir="auto">{workspace.name}</span>
+      </span>
+      <div
+        className="workspace-toggle"
+        role="group"
+        aria-label={tr('صلاحية الوصول للمجلد', 'Folder access mode')}
+      >
+        <button
+          type="button"
+          disabled={busy}
+          className={workspace.mode === 'readonly' ? 'active' : ''}
+          aria-pressed={workspace.mode === 'readonly'}
+          onClick={() => onModeChange('readonly')}
+        >
+          {tr('قراءة فقط', 'Read-only')}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          className={workspace.mode === 'readwrite' ? 'mode-rw active' : 'mode-rw'}
+          aria-pressed={workspace.mode === 'readwrite'}
+          onClick={() => onModeChange('readwrite')}
+        >
+          {tr('قراءة وتعديل', 'Read & Edit')}
+        </button>
+      </div>
+      <button
+        type="button"
+        className="copy workspace-clear"
+        disabled={busy}
+        aria-label={tr('إلغاء ربط المجلد', 'Unlink workspace folder')}
+        title={tr('إلغاء ربط المجلد', 'Unlink workspace folder')}
+        onClick={onClear}
+      >
+        ×
+      </button>
+    </div>
+  )
 }
 
 function TypingDots() {
@@ -605,6 +664,9 @@ export function GroupChat({
   onPin,
   onAttachSnapshot,
   onClearSnapshot,
+  workspace,
+  onWorkspaceModeChange,
+  onClearWorkspace,
   onError,
 }: Props) {
   const [skillOpen, setSkillOpen] = useState(false)
@@ -1679,6 +1741,14 @@ export function GroupChat({
       )}
 
       <div className="compose group-composer">
+        {workspace && (
+          <WorkspaceBar
+            workspace={workspace}
+            busy={busy}
+            onModeChange={onWorkspaceModeChange}
+            onClear={onClearWorkspace}
+          />
+        )}
         {images.length > 0 && (
           <div className="image-strip" role="region" aria-label={tr('الصور المرفقة', 'Staged images')}>
             {images.map((img) => (

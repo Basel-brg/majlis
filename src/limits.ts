@@ -20,8 +20,8 @@ export const MAX_ROLE_CHARS = 300
 export const MAX_PINS = 20
 
 /** Text file attachment limits (per file, total, and soft token warning threshold). */
-export const MAX_ATTACHMENT_FILE_BYTES = 512 * KIB
-export const MAX_ATTACHMENT_TOTAL_BYTES = 1024 * KIB
+export const MAX_ATTACHMENT_FILE_BYTES = 4 * 1024 * KIB
+export const MAX_ATTACHMENT_TOTAL_BYTES = 8 * 1024 * KIB
 export const SOFT_ATTACHMENT_WARN_BYTES = 256 * KIB
 export const MAX_ATTACHMENT_FILES = 40
 

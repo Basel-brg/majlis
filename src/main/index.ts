@@ -25,6 +25,7 @@ import {
   imageMimeSchema,
   pinnedMessageSchema,
   quoteSchema,
+  workspaceModeSchema,
 } from './schemas'
 import { specMarkdown } from './extra'
 import { tr } from './locale.ts'
@@ -160,7 +161,14 @@ app
     )
     connections(services, win)
     history(services, win)
-    const { resolveSnapshot, currentRoot } = reviews(services, win)
+    const { selected, resolveSnapshot, currentRoot } = reviews(services, win)
+    function selectedSafe(key: string) {
+      try {
+        return selected(key)
+      } catch {
+        return undefined
+      }
+    }
     handle('search', (arg) => search(z.string().trim().min(1).max(300).parse(arg)))
     handle('init', async () => ({
       tools: await Promise.all(ids.map(async (id) => ({ id, version: (await discover(id)).version }))),
@@ -287,6 +295,8 @@ app
               groupOrder: groupOrderSchema.optional(),
               groupMode: groupModeSchema.optional(),
               groupRoles: groupRolesSchema.optional(),
+              workspace: z.object({ key: z.string().uuid(), mode: workspaceModeSchema }).optional(),
+              clearWorkspace: z.boolean().optional(),
               skill: groupSkillSchema.optional(),
               clearSkill: z.boolean().optional(),
               quote: quoteSchema.optional(),
@@ -335,6 +345,23 @@ app
           const prevVersion = chat.skillVersion ?? (chat.skill ? 1 : 0)
           chat.skill = group.skill
           chat.skillVersion = prevVersion + 1
+        }
+      }
+      if (group?.clearWorkspace) {
+        chat.workspace = undefined
+      } else if (group?.workspace) {
+        const ws = group.workspace
+        if (id && chat.workspace && chat.workspace.key === ws.key) {
+          chat.workspace = { ...chat.workspace, mode: ws.mode }
+        } else if (id && chat.workspace && !selectedSafe(ws.key)) {
+          if (ws.key === chat.id && chat.workspace.root) {
+            chat.workspace = { ...chat.workspace, mode: ws.mode }
+          } else {
+            selected(ws.key)
+          }
+        } else {
+          const p = selected(ws.key)
+          chat.workspace = { key: p.key, root: p.root, name: basename(p.root), mode: ws.mode }
         }
       }
       if (chat.kind === 'group' && group?.quote && group.quote.turn >= chat.turns.length)

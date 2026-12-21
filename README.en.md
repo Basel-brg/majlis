@@ -32,7 +32,8 @@ Majlis sends your question to all three at once and shows the answers side by si
 - **Group Chat:** a single WhatsApp-style timeline with persistent CLI sessions (`--resume`), sequential relay or parallel replies, `@mention` targeting (`@codex` / `@claude` / `@gemini`), reply-to-quote, skip/stop controls, and on-demand discussion follow-up rounds.
 - **Group Skills & Team Roles:** activate any local `SKILL.md` (such as `brainstorming`) or assign custom per-agent roles (Architect, Security Reviewer, Product/UX…), plus one-click Group Presets.
 - **Pinned messages & `SPEC.md` export:** pin key bubbles to the top of a group chat and export the group summary and agreement map directly to a `SPEC.md` file in your project.
-- **Drag-and-drop files & image paste:** drop code, text, `PDF`, or `DOCX` files (up to `512 KB` per file / `1 MB` total) or paste screenshots (`Cmd+V`) directly into Group Chat for all three models to inspect.
+- **Project Workspace mode (no size limit):** open a project folder directly for agent sessions in **Read-only** or **Read & Edit** mode with an instant toggle above the composer.
+- **Drag-and-drop files & image paste:** drop code, text, `PDF`, or `DOCX` files (up to `4 MB` per file / `8 MB` total) or paste screenshots (`Cmd+V`) directly into Group Chat for all three models to inspect.
 - **Council table:** three answers side by side, with a model and reasoning level for each provider.
 - **Debate rounds:** one or two rounds where each model reads and answers the others.
 - **Agreement map:** every point, each model's stance on it (in Council or full-conversation Group summary), and a link back to the original reply.
@@ -61,7 +62,7 @@ Majlis needs no API keys. It uses the official command-line tools with your subs
 
 ### 2. Download the app
 
-Get `Majlis-1.2.0-universal.dmg` from the [releases page](https://github.com/Basel-brg/majlis/releases/latest). Open it and drag **Majlis** to **Applications**. It runs on Apple Silicon and Intel.
+Get `Majlis-1.2.1-universal.dmg` from the [releases page](https://github.com/Basel-brg/majlis/releases/latest). Open it and drag **Majlis** to **Applications**. It runs on Apple Silicon and Intel.
 
 ### 3. First launch
 

@@ -2,7 +2,18 @@ import { tr, pick, useEscape } from './ui'
 import { textDir } from '../direction.ts'
 import { useState } from 'react'
 import { ids } from '../types'
-import type { Bridge, Config, Project, Snapshot, Review, Turn, Id, Catalog, Tool } from '../types'
+import type {
+  Bridge,
+  Config,
+  Project,
+  Snapshot,
+  Review,
+  Turn,
+  Id,
+  Catalog,
+  Tool,
+  WorkspaceConfig,
+} from '../types'
 import { MAX_MESSAGE_CHARS } from '../limits.ts'
 
 export const errorText = (e: unknown) => {
@@ -31,6 +42,8 @@ type Props = {
   save: (v?: Selection) => void
   reviews: Review[]
   update: (r: Review) => void
+  onLinkWorkspace?: (project: Project) => void
+  activeWorkspace?: WorkspaceConfig
 }
 export default function ProjectPanel({
   autoTest,
@@ -46,6 +59,8 @@ export default function ProjectPanel({
   save,
   reviews,
   update,
+  onLinkWorkspace,
+  activeWorkspace,
 }: Props) {
   const [test, setTest] = useState(autoTest)
   const [screen, go] = useState<Page>(page)
@@ -260,7 +275,7 @@ export default function ProjectPanel({
                       <b>{tr('معاينة ما سيصل للموديلات', 'Preview attachments')}</b>
                       <p>{tr('اختر ملفات نصية ثم اضغط «معاينة»', 'Select text files and choose Preview')}</p>
                       <small>
-                        {tr('حتى 128 كيلوبايت للملف و256 كيلوبايت للمجموع', '128 KB per file, 256 KB total')}
+                        {tr('حتى 4 ميجابايت للملف و8 ميجابايت للمجموع', 'Up to 4 MB per file and 8 MB total')}
                       </small>
                     </div>
                   )}
@@ -280,6 +295,21 @@ export default function ProjectPanel({
               >
                 {tr('إزالة المرفقات', 'Remove files')}
               </button>
+              {project && onLinkWorkspace && (
+                <button
+                  type="button"
+                  className={
+                    activeWorkspace?.root === project.root ? 'active workspace-link' : 'workspace-link'
+                  }
+                  disabled={disabled}
+                  onClick={() => {
+                    onLinkWorkspace(project)
+                    close()
+                  }}
+                >
+                  {tr('📁 فتح المجلد للوكلاء (بلا حد حجم)', '📁 Open Folder for Agents (no size limit)')}
+                </button>
+              )}
               <button className="primary" disabled={disabled || !snap} onClick={done}>
                 {page === 'plan' ? tr('العودة للخطة', 'Back to plan') : tr('تأكيد الملفات', 'Confirm files')}
               </button>

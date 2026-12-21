@@ -37,6 +37,8 @@ export type Report = { summary: string; recommendation: string; objection: strin
 export type ChatKind = 'council' | 'group'
 export type GroupOrder = 'rotate' | 'fixed'
 export type GroupMode = 'sequential' | 'parallel'
+export type WorkspaceMode = 'readonly' | 'readwrite'
+export type WorkspaceConfig = { key?: string; root: string; name: string; mode: WorkspaceMode }
 export type GroupRoles = Partial<Record<Id, string>>
 export type PinnedMessage = { key: string; turn: number; author: 'user' | Id; excerpt: string }
 export type SessionState = {
@@ -57,6 +59,8 @@ export type SendGroupOptions = {
   groupOrder?: GroupOrder
   groupMode?: GroupMode
   groupRoles?: GroupRoles
+  workspace?: { key: string; mode: WorkspaceMode }
+  clearWorkspace?: boolean
   skill?: GroupSkill
   clearSkill?: boolean
   quote?: Quote
@@ -85,6 +89,7 @@ export type Chat = {
   groupRoles?: GroupRoles
   rolesVersion?: number
   pins?: PinnedMessage[]
+  workspace?: WorkspaceConfig
   skill?: GroupSkill
   skillVersion?: number
   sessions?: Partial<Record<Id, SessionState>>

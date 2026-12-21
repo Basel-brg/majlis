@@ -648,6 +648,7 @@ aside input.search:focus {
 }
 .bottom {
   margin-top: auto;
+  flex-wrap: wrap;
 }
 .plan label {
   display: flex;
@@ -1997,6 +1998,79 @@ aside > button:hover,
   line-height: 1.2;
 }
 
+/* Workspace Folder Bar */
+.workspace-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--decision-inset);
+  border: 1px solid var(--active-border);
+  flex-wrap: wrap;
+}
+.compose:not(.group-composer) .workspace-bar {
+  margin-bottom: 8px;
+}
+.workspace-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--row);
+  border: 1px solid var(--b);
+  flex-shrink: 0;
+}
+.workspace-toggle button {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.workspace-toggle button:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--b);
+}
+.workspace-toggle button.active {
+  background: var(--active);
+  color: var(--m);
+  border-color: var(--active-border);
+}
+.workspace-toggle button.mode-rw.active {
+  background: color-mix(in srgb, var(--caution) 18%, transparent);
+  color: var(--caution);
+  border-color: color-mix(in srgb, var(--caution) 60%, var(--b));
+}
+.workspace-clear {
+  padding: 2px 8px;
+  font-size: 16px;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+.workspace-link {
+  white-space: nowrap;
+}
+
 /* Light theme overrides for Group Chat */
 [data-theme='light']
   :is(
@@ -2012,10 +2086,34 @@ aside > button:hover,
   background: var(--day-aside);
   border-color: var(--day-line);
 }
-[data-theme='light'] :is(.role-tag, .attach-bar, .drop-overlay-card) {
+[data-theme='light'] :is(.role-tag, .attach-bar, .workspace-bar, .drop-overlay-card) {
   background: var(--day-panel);
   border-color: var(--day-line);
   color: var(--day-selected-ink);
+}
+[data-theme='light'] .workspace-name {
+  color: var(--day-text);
+}
+[data-theme='light'] .workspace-toggle {
+  background: var(--day-aside);
+  border-color: var(--day-line);
+}
+[data-theme='light'] .workspace-toggle button {
+  color: var(--day-muted);
+}
+[data-theme='light'] .workspace-toggle button:hover:not(:disabled) {
+  color: var(--day-text);
+  border-color: var(--day-line);
+}
+[data-theme='light'] .workspace-toggle button.active {
+  background: var(--day-selection);
+  color: var(--day-selected-ink);
+  border-color: var(--day-accent);
+}
+[data-theme='light'] .workspace-toggle button.mode-rw.active {
+  background: color-mix(in srgb, var(--day-warning) 14%, var(--day-card));
+  color: var(--day-warning);
+  border-color: color-mix(in srgb, var(--day-warning) 55%, var(--day-line));
 }
 [data-theme='light'] .drop-overlay {
   background: color-mix(in srgb, var(--day-bg) 85%, transparent);
