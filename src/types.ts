@@ -10,6 +10,15 @@ export type Config = {
 }
 export type Catalog = Record<Id, Record<string, string[]>>
 export type Tool = { id: Id; version: string }
+export type QuotaWindow = { remainingPct: number; resetAt?: string; description?: string }
+export type AgentUsage = {
+  available: boolean
+  fiveHour?: QuotaWindow
+  weekly?: QuotaWindow
+  note?: string
+  updatedAt: number
+}
+export type UsageMap = Partial<Record<Id, AgentUsage>>
 export type Reply = {
   id: Id
   answer: string
@@ -25,18 +34,65 @@ export type Finding = {
   refs: { ref: string; stance: string }[]
 }
 export type Report = { summary: string; recommendation: string; objection: string; findings: Finding[] }
+export type ChatKind = 'council' | 'group'
+export type GroupOrder = 'rotate' | 'fixed'
+export type GroupMode = 'sequential' | 'parallel'
+export type GroupRoles = Partial<Record<Id, string>>
+export type PinnedMessage = { key: string; turn: number; author: 'user' | Id; excerpt: string }
+export type SessionState = {
+  id: string
+  seenTurn: number
+  skillVersion?: number
+  rolesVersion?: number
+  attachmentDigest?: string
+}
+export type SkillInfo = { name: string; description: string; path: string }
+export type GroupSkill = { name: string; content: string }
+export type Quote = { turn: number; author: 'user' | Id; excerpt: string }
+export type ImageMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+export type StoredImage = { id: string; name: string; mime: ImageMime; bytes: number }
+export type ImageAttachment = StoredImage & { preview: string }
+export type SendGroupOptions = {
+  kind?: ChatKind
+  groupOrder?: GroupOrder
+  groupMode?: GroupMode
+  groupRoles?: GroupRoles
+  skill?: GroupSkill
+  clearSkill?: boolean
+  quote?: Quote
+  imageIds?: string[]
+}
 export type Turn = {
   attachment?: { name: string; paths: string[]; digest: string }
+  images?: StoredImage[]
   question: string
   config: Config
   stages: Reply[][]
+  mentions?: Id[]
+  order?: Id[]
+  quote?: Quote
   judge?: Reply
   report?: Report
   raw?: string
   notice?: string
 }
-export type Chat = { temporary?: boolean; id: string; title: string; turns: Turn[] }
-export type Entry = { id: string; title: string; updated: number }
+export type Chat = {
+  temporary?: boolean
+  pinned?: boolean
+  kind?: ChatKind
+  groupOrder?: GroupOrder
+  groupMode?: GroupMode
+  groupRoles?: GroupRoles
+  rolesVersion?: number
+  pins?: PinnedMessage[]
+  skill?: GroupSkill
+  skillVersion?: number
+  sessions?: Partial<Record<Id, SessionState>>
+  id: string
+  title: string
+  turns: Turn[]
+}
+export type Entry = { id: string; title: string; updated: number; kind?: ChatKind; pinned?: boolean }
 export type State = { chat: Chat; running: boolean }
 export interface Bridge extends ProjectAPI, Extras {
   init(): Promise<{ tools: Tool[]; models: Catalog; config: Config; list: Entry[]; current?: State }>
@@ -49,6 +105,7 @@ export interface Bridge extends ProjectAPI, Extras {
     config: Config,
     attachment?: { key: string; paths: string[]; digest: string },
     temporary?: boolean,
+    group?: SendGroupOptions,
   ): Promise<void>
   action(
     op: 'summary' | 'debate' | 'retry',
@@ -57,6 +114,21 @@ export interface Bridge extends ProjectAPI, Extras {
     files?: { key: string; paths: string[]; digest: string },
   ): Promise<void>
   stop(id?: Id): Promise<void>
+  skip(id?: Id): Promise<void>
+  pin(chatId: string, item: PinnedMessage): Promise<PinnedMessage[]>
+  renameChat(id: string, title: string): Promise<void>
+  togglePinChat(id: string): Promise<boolean>
+  resetSessions(id: string): Promise<Chat>
+  exportSpec(chatId: string): Promise<boolean>
+  attachFiles(paths: string[]): Promise<Snapshot>
+  pickLooseFiles(): Promise<Snapshot | null>
+  stageImage(input: { name: string; mime: ImageMime; base64: string }): Promise<ImageAttachment>
+  stageImageFiles(paths: string[]): Promise<ImageAttachment[]>
+  pickImages(): Promise<ImageAttachment[]>
+  getFilePath(file: File): string
+  listSkills(): Promise<SkillInfo[]>
+  loadSkill(path?: string): Promise<GroupSkill | null>
+  usage(): Promise<UsageMap>
   /** Subscribes to council state updates; returns the unsubscribe function. */
   listen(cb: (s: State) => void): () => void
 }

@@ -1,27 +1,56 @@
 import { app, dialog, type BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { Review, Project } from '../types'
+import type { Review, Project, Snapshot } from '../types'
 import { member, models } from './catalog'
 import { good } from './council'
 import { run } from './engine'
 import { readJson, reviewSchema } from './schemas'
 import type { Services } from './services'
 import { runTests } from './checks'
-import { git, inspect, snapshot, verify, baseFor, task, prepare, decide } from './project'
-import { MAX_MESSAGE_CHARS } from '../limits.ts'
+import { git, inspect, snapshot, looseSnapshot, verify, baseFor, task, prepare, decide } from './project'
+import { MAX_ATTACHMENT_FILES, MAX_MESSAGE_CHARS } from '../limits.ts'
+const MAX_LOOSE_SNAPSHOTS = 10
+const MAX_RAW_PATH_CHARS = 4096
 const selection = z.object({
   key: z.string().uuid(),
-  paths: z.array(z.string().min(1).max(800)).min(1).max(40),
+  paths: z.array(z.string().min(1).max(800)).min(1).max(MAX_ATTACHMENT_FILES),
 })
 export const attachment = selection.extend({ digest: z.string().regex(/^[0-9a-f]{64}$/) })
 
 export function reviews({ db, load, handle, busy, lock, jobs }: Services, win: BrowserWindow) {
   let project: Project | undefined
+  const loose = new Map<string, Snapshot>()
+  const rememberLoose = (s: Snapshot) => {
+    loose.delete(s.key)
+    loose.set(s.key, s)
+    while (loose.size > MAX_LOOSE_SNAPSHOTS) {
+      const oldest = loose.keys().next().value
+      if (oldest === undefined) break
+      loose.delete(oldest)
+    }
+    return s
+  }
   const selected = (key: string) => {
     if (!project || key !== project.key) throw Error('أعد اختيار المجلد ومعاينة الملفات')
     return project
   }
+  const resolveSnapshot = async (key: string, paths: string[], digest: string): Promise<Snapshot> => {
+    const cached = loose.get(key)
+    if (cached) {
+      const expected = cached.files.map((f) => f.path).sort()
+      const actual = [...paths].sort()
+      if (
+        cached.digest !== digest ||
+        expected.length !== actual.length ||
+        !expected.every((p, i) => p === actual[i])
+      )
+        throw Error('تغيّرت الملفات بعد المعاينة. أعد إرفاقها قبل المتابعة.')
+      return cached
+    }
+    return verify(selected(key), paths, digest)
+  }
+  const currentRoot = () => project?.root
   const storeReview = (r: Review) =>
     db.prepare('INSERT OR REPLACE INTO reviews VALUES(?,?,?,?)').run(r.key, r.chat, r.when, JSON.stringify(r))
   handle('testReview', async (arg) => {
@@ -55,6 +84,22 @@ export function reviews({ db, load, handle, busy, lock, jobs }: Services, win: B
   handle('preview', async (arg) => {
     const a = selection.parse(arg)
     return snapshot(selected(a.key), a.paths)
+  })
+  handle('attachFiles', async (arg) => {
+    const paths = z
+      .array(z.string().min(1).max(MAX_RAW_PATH_CHARS))
+      .min(1)
+      .max(MAX_ATTACHMENT_FILES)
+      .parse(arg)
+    return rememberLoose(await looseSnapshot(paths))
+  })
+  handle('pickLooseFiles', async () => {
+    const result = await dialog.showOpenDialog(win, {
+      title: 'اختر ملفات لإرفاقها',
+      properties: ['openFile', 'multiSelections'],
+    })
+    if (result.canceled || !result.filePaths.length) return null
+    return rememberLoose(await looseSnapshot(result.filePaths))
   })
   handle('reviews', (arg) =>
     db
@@ -125,5 +170,5 @@ export function reviews({ db, load, handle, busy, lock, jobs }: Services, win: B
       lock(false)
     }
   })
-  return selected
+  return { selected, resolveSnapshot, currentRoot }
 }

@@ -1,13 +1,15 @@
 import { decode } from './events.ts'
 import { z } from 'zod'
 import { limitMessage } from './errors.ts'
+import { sessionIdSchema } from './schemas.ts'
+import { tr } from './locale.ts'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import type { Choice, Id } from '../types'
+import type { Choice, Id, ImageMime, UsageMap } from '../types'
 import {
   DEFAULT_RUN_TIMEOUT_MS,
   STATUS_TIMEOUT_MS,
@@ -104,6 +106,96 @@ export async function availableGemini() {
     return ''
   }
 }
+const USAGE_CACHE_MS = 60_000
+const agyBucketSchema = z.object({
+  window: z.string(),
+  remaining_fraction: z.number().min(0).max(1),
+  reset_time: z.string().optional(),
+  description: z.string().optional(),
+})
+const agyUsageSchema = z.object({
+  command: z
+    .object({
+      data: z
+        .object({
+          groups: z.array(
+            z.object({
+              name: z.string(),
+              buckets: z.array(agyBucketSchema),
+            }),
+          ),
+        })
+        .optional(),
+    })
+    .optional(),
+})
+let usageCache: { expires: number; value: UsageMap } | undefined
+export async function fetchUsage(): Promise<UsageMap> {
+  if (usageCache && usageCache.expires > Date.now()) return usageCache.value
+  const now = Date.now()
+  const out: UsageMap = {
+    codex: {
+      available: false,
+      note: tr(
+        'أداة Codex CLI لا توفر أمرًا لقراءة نسبة الحصة المتبقية تلقائيًا (اكتب /status في الطرفية).',
+        'Codex CLI does not expose a headless quota command (run /status in terminal).',
+      ),
+      updatedAt: now,
+    },
+    claude: {
+      available: false,
+      note: tr(
+        'أداة Claude Code لا توفر أمرًا لقراءة نسبة الحصة المتبقية تلقائيًا (اكتب /usage في الطرفية).',
+        'Claude Code does not expose a headless quota command (run /usage in terminal).',
+      ),
+      updatedAt: now,
+    },
+    agy: {
+      available: false,
+      note: tr('تعذّر قراءة حصة Gemini حاليًا.', 'Could not read Gemini quota right now.'),
+      updatedAt: now,
+    },
+  }
+  const { bin } = await discover('agy')
+  if (bin) {
+    try {
+      const { stdout } = await promisify(execFile)(bin, ['usage', '--json'], {
+        env,
+        timeout: STATUS_TIMEOUT_MS,
+        cwd: tmpdir(),
+      })
+      const parsed = agyUsageSchema.parse(JSON.parse(stdout))
+      const groups = parsed.command?.data?.groups ?? []
+      const geminiGroup = groups.find((g) => /gemini/i.test(g.name)) ?? groups[0]
+      if (geminiGroup) {
+        const b5h = geminiGroup.buckets.find((b) => b.window === '5h')
+        const bWeek = geminiGroup.buckets.find((b) => b.window === 'weekly')
+        if (b5h || bWeek) {
+          out.agy = {
+            available: true,
+            fiveHour: b5h
+              ? {
+                  remainingPct: Math.round(b5h.remaining_fraction * 100),
+                  resetAt: b5h.reset_time,
+                  description: b5h.description,
+                }
+              : undefined,
+            weekly: bWeek
+              ? {
+                  remainingPct: Math.round(bWeek.remaining_fraction * 100),
+                  resetAt: bWeek.reset_time,
+                  description: bWeek.description,
+                }
+              : undefined,
+            updatedAt: now,
+          }
+        }
+      }
+    } catch {}
+  }
+  usageCache = { expires: now + USAGE_CACHE_MS, value: out }
+  return out
+}
 async function findBinary(id: Id) {
   const custom = overrides[id]
   for (const bin of custom ? [custom] : dirs.map((dir) => join(dir, id))) {
@@ -157,7 +249,40 @@ const args = {
     '--disable-slash-commands',
   ],
 }
-export function argumentsFor(id: Id, { model, effort }: Choice) {
+export type RunImage = { path: string; mime: ImageMime; base64: string; name: string }
+export type RunSession = {
+  persist?: boolean
+  resumeId?: string
+  cwd?: string
+  images?: RunImage[]
+  agyImageDir?: string
+}
+const IMAGE_EXT: Record<ImageMime, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+}
+const SESSION_MISSING_RE =
+  /session.*not found|conversation.*not found|no conversation found|thread.*not found|invalid session|unknown session|could not find session/i
+export function isSessionMissingError(error: string): boolean {
+  return SESSION_MISSING_RE.test(error)
+}
+const codexResume = [
+  'exec',
+  'resume',
+  '--all',
+  '--ignore-user-config',
+  '--disable',
+  'shell_tool',
+  '--disable',
+  'unified_exec',
+  '--skip-git-repo-check',
+  '-c',
+  'sandbox_mode="read-only"',
+  '--json',
+]
+export function argumentsFor(id: Id, { model, effort }: Choice, session?: RunSession) {
   const flags: string[] = []
   if (id === 'agy') flags.push('--model', model + '-' + effort)
   else {
@@ -167,7 +292,42 @@ export function argumentsFor(id: Id, { model, effort }: Choice) {
       else flags.push('--effort', effort)
     }
   }
-  return id === 'codex' ? [...args.codex.slice(0, -1), ...flags, '-'] : [...args[id], ...flags]
+  const hasImages = (session?.images?.length ?? 0) > 0
+  const codexImages =
+    hasImages && id === 'codex' ? (session?.images ?? []).flatMap((img) => ['-i', img.path]) : []
+  const claudeInput = hasImages && id === 'claude' ? ['--input-format', 'stream-json'] : []
+  const agyImageFlags =
+    id === 'agy' && session?.agyImageDir
+      ? [
+          '--add-dir',
+          session.agyImageDir,
+          '--settings',
+          JSON.stringify({ permissions: { allow: [`read_file(${session.agyImageDir})`] } }),
+        ]
+      : []
+  const resumeId = session?.resumeId !== undefined ? sessionIdSchema.parse(session.resumeId) : undefined
+  if (resumeId !== undefined) {
+    if (id === 'codex') return [...codexResume, ...flags, ...codexImages, resumeId, '-']
+    if (id === 'claude')
+      return [
+        ...args.claude.filter((a) => a !== '--no-session-persistence'),
+        ...claudeInput,
+        '--resume',
+        resumeId,
+        ...flags,
+      ]
+    return [...args.agy, ...agyImageFlags, '--resume', resumeId, ...flags]
+  }
+  if (session?.persist) {
+    if (id === 'codex')
+      return [...args.codex.slice(0, -1).filter((a) => a !== '--ephemeral'), ...flags, ...codexImages, '-']
+    if (id === 'claude')
+      return [...args.claude.filter((a) => a !== '--no-session-persistence'), ...claudeInput, ...flags]
+    return [...args.agy, ...agyImageFlags, ...flags]
+  }
+  if (id === 'codex') return [...args.codex.slice(0, -1), ...flags, ...codexImages, '-']
+  if (id === 'claude') return [...args.claude, ...claudeInput, ...flags]
+  return [...args.agy, ...agyImageFlags, ...flags]
 }
 export async function run(
   id: Id,
@@ -177,17 +337,39 @@ export async function run(
   choice: Choice = id === 'agy'
     ? { model: 'gemini-4-hydrogen', effort: 'medium' }
     : { model: 'auto', effort: 'auto' },
+  session?: RunSession,
 ) {
   const { bin } = await discover(id)
-  if (!bin) throw Error('تعذّر العثور على الأداة')
+  if (!bin) throw Error(tr('تعذّر العثور على الأداة', 'Could not find the CLI tool'))
   signal.throwIfAborted()
-  const cwd = await mkdtemp(join(tmpdir(), 'majlis-'))
+  const persistentCwd = session?.cwd
+  const cwd = persistentCwd ?? (await mkdtemp(join(tmpdir(), 'majlis-')))
+  if (persistentCwd) await mkdir(persistentCwd, { recursive: true, mode: 0o700 })
+  let agyImageDir: string | undefined
+  const stagedAgyImages: { name: string; path: string }[] = []
   try {
-    const p = spawn(bin, argumentsFor(id, choice), { cwd, env, detached: true, shell: false })
+    if (id === 'agy' && session?.images?.length) {
+      agyImageDir = await mkdtemp(join(tmpdir(), 'majlis-agy-img-'))
+      for (let i = 0; i < session.images.length; i++) {
+        const img = session.images[i]
+        if (!img) continue
+        const dest = join(agyImageDir, `image-${i + 1}${IMAGE_EXT[img.mime]}`)
+        await copyFile(img.path, dest)
+        stagedAgyImages.push({ name: img.name, path: dest })
+      }
+    }
+    const effectiveSession = agyImageDir ? { ...session, agyImageDir } : session
+    const p = spawn(bin, argumentsFor(id, choice, effectiveSession), {
+      cwd,
+      env,
+      detached: true,
+      shell: false,
+    })
     let answer = '',
       error = '',
       failed = false,
       tokens = 0,
+      sessionId: string | undefined,
       timed = false
     const stop = () => {
       if (p.pid)
@@ -213,6 +395,7 @@ export async function run(
         const event = decode(id, line)
         if (!event) return
         const prev = answer
+        if (event.sessionId !== undefined) sessionId = event.sessionId
         if (event.failure !== undefined) {
           failed = true
           error += event.failure
@@ -221,30 +404,62 @@ export async function run(
         if (event.text !== undefined) answer = event.append ? answer + event.text : event.text
         if (answer && prev !== answer && !failed) update(answer)
       })
-      p.stdin.end(
-        id === 'agy'
-          ? JSON.stringify({ event: 'user', message: { content: question } }) + '\n'
-          : question + '\n',
-      )
+      const images = session?.images
+      const payload =
+        id === 'claude' && images?.length
+          ? JSON.stringify({
+              type: 'user',
+              message: {
+                role: 'user',
+                content: [
+                  ...images.map((img) => ({
+                    type: 'image',
+                    source: { type: 'base64', media_type: img.mime, data: img.base64 },
+                  })),
+                  { type: 'text', text: question },
+                ],
+              },
+            }) + '\n'
+          : id === 'agy'
+            ? JSON.stringify({
+                event: 'user',
+                message: {
+                  content: stagedAgyImages.length
+                    ? question +
+                      '\n\n[Attached images — exception to the no-tools rule: call read_file ONLY on these exact image file paths to inspect them, and do not call any other tools or read any other files:\n' +
+                      stagedAgyImages.map((img) => `- ${img.name}: ${img.path}`).join('\n') +
+                      '\n]'
+                    : question,
+                },
+              }) + '\n'
+            : question + '\n'
+      p.stdin.end(payload)
       const code = await exit
       lines.close()
-      if (signal.aborted) throw Error('توقف الطلب')
-      if (timed) throw Error('انتهت مهلة الرد')
+      if (signal.aborted) throw Error(tr('توقف الطلب', 'Request stopped'))
+      if (timed) throw Error(tr('انتهت مهلة الرد', 'Reply timed out'))
       if (code !== 0 || failed || !answer) {
         const limited = limitMessage(id, error)
         if (limited) throw Error(limited)
+        if (session?.resumeId !== undefined && isSessionMissingError(error)) throw Error('Session not found')
         if (/authenticat|login|log in|sign in|unauthorized|401/i.test(error))
-          throw Error('يلزم تسجيل الدخول من الطرفية')
+          throw Error(tr('يلزم تسجيل الدخول من الطرفية', 'Sign in from the terminal first'))
         if (/model|effort|unsupported|reasoning/i.test(error))
-          throw Error('تحقق من إتاحة الموديل ومستوى التفكير لحسابك')
-        throw Error('تعذّر إكمال الرد (' + code + ')')
+          throw Error(
+            tr(
+              'تحقق من إتاحة الموديل ومستوى التفكير لحسابك',
+              'Check that this model and effort level are available for your account',
+            ),
+          )
+        throw Error(tr('تعذّر إكمال الرد (' + code + ')', 'Could not finish reply (' + code + ')'))
       }
-      return { answer, tokens }
+      return { answer, tokens, sessionId }
     } finally {
       clearTimeout(timer)
       signal.removeEventListener('abort', stop)
     }
   } finally {
-    await rm(cwd, { recursive: true, force: true })
+    if (!persistentCwd) await rm(cwd, { recursive: true, force: true })
+    if (agyImageDir) await rm(agyImageDir, { recursive: true, force: true })
   }
 }

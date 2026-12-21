@@ -10,9 +10,31 @@ export const MAX_MESSAGE_CHARS = 16000
 export const MAX_SHARE_CHARS = MAX_MESSAGE_CHARS - 100
 /** Longest private follow-up answer kept per message. */
 export const MAX_SIDE_CHARS = 32000
+/** Longest skill instructions (SKILL.md) injected into a group chat. */
+export const MAX_SKILL_CHARS = 32000
+/** Longest quoted excerpt when replying to a message in group chat. */
+export const MAX_QUOTE_EXCERPT_CHARS = 400
+/** Longest custom role instruction per agent in a group chat. */
+export const MAX_ROLE_CHARS = 300
+/** Maximum number of pinned messages per group chat. */
+export const MAX_PINS = 20
+
+/** Text file attachment limits (per file, total, and soft token warning threshold). */
+export const MAX_ATTACHMENT_FILE_BYTES = 512 * KIB
+export const MAX_ATTACHMENT_TOTAL_BYTES = 1024 * KIB
+export const SOFT_ATTACHMENT_WARN_BYTES = 256 * KIB
+export const MAX_ATTACHMENT_FILES = 40
+
+/** Image attachment limits (paste, drag-drop, and picker). */
+export const MAX_IMAGES_PER_MESSAGE = 4
+export const MAX_IMAGE_BYTES = 5 * 1024 * KIB
+/** Maximum length for a renamed chat title. */
+export const MAX_TITLE_CHARS = 120
 
 /** Past questions and answers sent back to each model as context. */
 export const CONTEXT_BUDGET_CHARS = 24000
+/** Total reply budget sent to the summarizer for a full group conversation. */
+export const GROUP_SUMMARY_BUDGET_CHARS = 24000
 /** Part of each reply shown to the other models in a critique round. */
 export const CRITIQUE_REPLY_CHARS = 10000
 /** Part of each reply sent to the summarizer. */

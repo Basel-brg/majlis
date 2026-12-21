@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer as ipc } from 'electron'
+import { contextBridge, ipcRenderer as ipc, webUtils } from 'electron'
 import type { Bridge } from '../types'
 const bridge: Bridge = {
   privacy: (arg) => ipc.invoke('privacy', arg),
@@ -16,8 +16,8 @@ const bridge: Bridge = {
   list: () => ipc.invoke('list'),
   load: (id) => ipc.invoke('load', id),
   configure: (config) => ipc.invoke('configure', config),
-  send: (id, question, config, attachment, temporary) =>
-    ipc.invoke('send', { id, question, config, files: attachment, temporary }),
+  send: (id, question, config, attachment, temporary, group) =>
+    ipc.invoke('send', { id, question, config, files: attachment, temporary, group }),
   pick: () => ipc.invoke('pick'),
   preview: (key, paths) => ipc.invoke('preview', { key, paths }),
   execute: (input) => ipc.invoke('execute', input),
@@ -25,6 +25,21 @@ const bridge: Bridge = {
   decide: (key, accept) => ipc.invoke('decide', { key, accept }),
   action: (op, id, participant, files) => ipc.invoke('action', { op, id, participant, files }),
   stop: (id) => ipc.invoke('stop', id),
+  skip: (id) => ipc.invoke('skip', id),
+  pin: (chatId, item) => ipc.invoke('pin', { chatId, item }),
+  renameChat: (id, title) => ipc.invoke('renameChat', { id, title }),
+  togglePinChat: (id) => ipc.invoke('togglePinChat', id),
+  resetSessions: (id) => ipc.invoke('resetSessions', id),
+  exportSpec: (chatId) => ipc.invoke('exportSpec', chatId),
+  attachFiles: (paths) => ipc.invoke('attachFiles', paths),
+  pickLooseFiles: () => ipc.invoke('pickLooseFiles'),
+  stageImage: (input) => ipc.invoke('stageImage', input),
+  stageImageFiles: (paths) => ipc.invoke('stageImageFiles', paths),
+  pickImages: () => ipc.invoke('pickImages'),
+  getFilePath: (file) => webUtils.getPathForFile(file),
+  listSkills: () => ipc.invoke('listSkills'),
+  loadSkill: (path) => ipc.invoke('loadSkill', path),
+  usage: () => ipc.invoke('usage'),
   listen: (cb) => {
     const handler = (_: Electron.IpcRendererEvent, state: Parameters<typeof cb>[0]) => cb(state)
     ipc.on('state', handler)

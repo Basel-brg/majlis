@@ -76,3 +76,60 @@ test('invalid model and event data are not executed', () => {
     for (const input of ['null', 'oops', '{"event":"result","result":null}', '{"type":"result","result":4}'])
       assert.equal(decode(id, input), undefined)
 })
+test('renameChat preserves updated timestamp and togglePinChat sorts pinned chats first', (t) => {
+  const { path } = setup(t)
+  const s = openStore(path)
+  const older = { ...sample(), title: 'Older chat' }
+  const middle = { ...sample(), title: 'Middle chat' }
+  const newer = { ...sample(), title: 'Newer chat' }
+  s.db.prepare('INSERT INTO chats VALUES(?,?,?,?)').run(older.id, older.title, 100, JSON.stringify(older))
+  s.db.prepare('INSERT INTO chats VALUES(?,?,?,?)').run(middle.id, middle.title, 200, JSON.stringify(middle))
+  s.db.prepare('INSERT INTO chats VALUES(?,?,?,?)').run(newer.id, newer.title, 300, JSON.stringify(newer))
+
+  assert.deepEqual(
+    s.list().map((e) => e.id),
+    [newer.id, middle.id, older.id],
+  )
+
+  s.renameChat(older.id, 'Renamed older')
+  assert.equal(s.load(older.id).title, 'Renamed older')
+  assert.equal(s.list().find((e) => e.id === older.id)?.updated, 100)
+  assert.equal(s.list().find((e) => e.id === older.id)?.title, 'Renamed older')
+  assert.deepEqual(
+    s.list().map((e) => e.id),
+    [newer.id, middle.id, older.id],
+  )
+
+  assert.equal(s.togglePinChat(older.id), true)
+  assert.equal(s.load(older.id).pinned, true)
+  assert.equal(s.list().find((e) => e.id === older.id)?.pinned, true)
+  assert.equal(s.list().find((e) => e.id === older.id)?.updated, 100)
+  assert.deepEqual(
+    s.list().map((e) => e.id),
+    [older.id, newer.id, middle.id],
+  )
+
+  assert.equal(s.togglePinChat(middle.id), true)
+  assert.deepEqual(
+    s.list().map((e) => e.id),
+    [middle.id, older.id, newer.id],
+  )
+
+  assert.equal(s.togglePinChat(older.id), false)
+  assert.equal(s.load(older.id).pinned, undefined)
+  assert.equal(s.list().find((e) => e.id === older.id)?.pinned, undefined)
+  assert.deepEqual(
+    s.list().map((e) => e.id),
+    [middle.id, newer.id, older.id],
+  )
+
+  assert.equal(s.togglePinChat(middle.id), false)
+  assert.deepEqual(
+    s.list().map((e) => e.id),
+    [newer.id, middle.id, older.id],
+  )
+
+  assert.throws(() => s.renameChat(randomUUID(), 'Missing'))
+  assert.throws(() => s.togglePinChat(randomUUID()))
+  s.db.close()
+})
