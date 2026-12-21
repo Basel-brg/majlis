@@ -187,3 +187,107 @@ test('argumentsFor passes image flags for codex and claude on first turn and res
   assert.ok(agyWithDir.includes('--settings'))
   assert.ok(agyWithDir.some((a) => a.includes('read_file(/tmp/majlis-agy-img-test)')))
 })
+
+test('argumentsFor configures workspace readonly and readwrite modes across all CLIs', () => {
+  const root = '/tmp/proj'
+  const imgDir = '/tmp/majlis-agy-img-ws'
+  const ro = { root, mode: 'readonly' }
+  const rw = { root, mode: 'readwrite' }
+
+  // Codex: exec (stateless & persist) and resume
+  const codexRo = argumentsFor('codex', customChoice, { workspace: ro })
+  assert.ok(!codexRo.includes('shell_tool'))
+  assert.ok(!codexRo.includes('unified_exec'))
+  assert.ok(!codexRo.includes('--disable'))
+  assert.ok(codexRo.includes('--sandbox'))
+  assert.equal(codexRo[codexRo.indexOf('--sandbox') + 1], 'read-only')
+  assert.ok(!codexRo.includes('--full-auto'))
+  assert.equal(codexRo.at(-1), '-')
+
+  const codexRw = argumentsFor('codex', customChoice, { persist: true, workspace: rw })
+  assert.ok(!codexRw.includes('--ephemeral'))
+  assert.ok(!codexRw.includes('--disable'))
+  assert.ok(!codexRw.includes('shell_tool'))
+  assert.ok(!codexRw.includes('unified_exec'))
+  assert.equal(codexRw[codexRw.indexOf('--sandbox') + 1], 'workspace-write')
+  assert.ok(codexRw.includes('--full-auto'))
+  assert.equal(codexRw.at(-1), '-')
+
+  const codexResumeRo = argumentsFor('codex', customChoice, { resumeId: validId, workspace: ro })
+  assert.ok(!codexResumeRo.includes('--disable'))
+  assert.ok(codexResumeRo.includes('sandbox_mode="read-only"'))
+  assert.ok(!codexResumeRo.includes('approval_policy="never"'))
+  assert.deepEqual(codexResumeRo.slice(-2), [validId, '-'])
+
+  const codexResumeRw = argumentsFor('codex', customChoice, { resumeId: validId, workspace: rw })
+  assert.ok(!codexResumeRw.includes('--disable'))
+  assert.ok(!codexResumeRw.includes('sandbox_mode="read-only"'))
+  assert.ok(codexResumeRw.includes('sandbox_mode="workspace-write"'))
+  assert.ok(codexResumeRw.includes('approval_policy="never"'))
+  assert.deepEqual(codexResumeRw.slice(-2), [validId, '-'])
+
+  // Claude: first and resume
+  const claudeRo = argumentsFor('claude', autoChoice, { workspace: ro })
+  assert.equal(claudeRo[claudeRo.indexOf('--tools') + 1], 'Read,Glob,Grep')
+  assert.ok(!claudeRo.includes('--permission-mode'))
+  assert.ok(claudeRo.includes('--no-session-persistence'))
+
+  const claudeResumeRo = argumentsFor('claude', autoChoice, { resumeId: validId, workspace: ro })
+  assert.equal(claudeResumeRo[claudeResumeRo.indexOf('--tools') + 1], 'Read,Glob,Grep')
+  assert.ok(!claudeResumeRo.includes('--no-session-persistence'))
+  assert.deepEqual(claudeResumeRo.slice(-2), ['--resume', validId])
+
+  const claudeRw = argumentsFor('claude', autoChoice, { persist: true, workspace: rw })
+  assert.equal(claudeRw[claudeRw.indexOf('--tools') + 1], 'Read,Glob,Grep,Edit,Write')
+  assert.equal(claudeRw[claudeRw.indexOf('--permission-mode') + 1], 'acceptEdits')
+  assert.ok(!claudeRw.includes('--no-session-persistence'))
+
+  const claudeResumeRw = argumentsFor('claude', autoChoice, { resumeId: validId, workspace: rw })
+  assert.equal(claudeResumeRw[claudeResumeRw.indexOf('--tools') + 1], 'Read,Glob,Grep,Edit,Write')
+  assert.equal(claudeResumeRw[claudeResumeRw.indexOf('--permission-mode') + 1], 'acceptEdits')
+  assert.deepEqual(claudeResumeRw.slice(-2), ['--resume', validId])
+
+  // Agy: first and resume, with and without agyImageDir
+  const agyRo = argumentsFor('agy', agyChoice, { workspace: ro })
+  assert.equal(agyRo[agyRo.indexOf('--mode') + 1], 'default')
+  assert.ok(agyRo.includes('--sandbox'))
+  assert.equal(agyRo[agyRo.indexOf('--add-dir') + 1], root)
+  assert.deepEqual(JSON.parse(agyRo[agyRo.indexOf('--settings') + 1]), {
+    permissions: { allow: [`read_file(${root})`, 'grep_search', 'find_by_name', 'list_dir'] },
+  })
+
+  const agyResumeRoImg = argumentsFor('agy', agyChoice, {
+    resumeId: validId,
+    workspace: ro,
+    agyImageDir: imgDir,
+  })
+  assert.equal(agyResumeRoImg[agyResumeRoImg.indexOf('--mode') + 1], 'default')
+  const roDirs = agyResumeRoImg.flatMap((v, i, arr) => (v === '--add-dir' ? [arr[i + 1]] : []))
+  assert.deepEqual(roDirs, [root, imgDir])
+  assert.deepEqual(JSON.parse(agyResumeRoImg[agyResumeRoImg.indexOf('--settings') + 1]), {
+    permissions: {
+      allow: [`read_file(${root})`, 'grep_search', 'find_by_name', 'list_dir', `read_file(${imgDir})`],
+    },
+  })
+  assert.deepEqual(agyResumeRoImg.slice(-4), ['--resume', validId, '--model', 'gemini-4-hydrogen-medium'])
+
+  const agyRw = argumentsFor('agy', agyChoice, { workspace: rw })
+  assert.equal(agyRw[agyRw.indexOf('--mode') + 1], 'accept-edits')
+  assert.ok(agyRw.includes('--sandbox'))
+  assert.equal(agyRw[agyRw.indexOf('--add-dir') + 1], root)
+  assert.ok(!agyRw.includes('--settings'))
+
+  const agyResumeRwImg = argumentsFor('agy', agyChoice, {
+    resumeId: validId,
+    workspace: rw,
+    agyImageDir: imgDir,
+  })
+  assert.equal(agyResumeRwImg[agyResumeRwImg.indexOf('--mode') + 1], 'accept-edits')
+  assert.ok(agyResumeRwImg.includes('--sandbox'))
+  const rwDirs = agyResumeRwImg.flatMap((v, i, arr) => (v === '--add-dir' ? [arr[i + 1]] : []))
+  assert.deepEqual(rwDirs, [root, imgDir])
+  assert.deepEqual(JSON.parse(agyResumeRwImg[agyResumeRwImg.indexOf('--settings') + 1]), {
+    permissions: { allow: [`read_file(${imgDir})`] },
+  })
+  assert.deepEqual(agyResumeRwImg.slice(-4), ['--resume', validId, '--model', 'gemini-4-hydrogen-medium'])
+})

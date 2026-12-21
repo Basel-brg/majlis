@@ -174,12 +174,12 @@ test('looseSnapshot reads UTF-8 files, deduplicates basenames, and enforces secu
   await writeFile(leaked, 'token sk-abcdefghijklmnopqrstuvwxyz123456')
   await assert.rejects(looseSnapshot([leaked]))
 
-  // Per-file limit (512 KB)
+  // Per-file limit (4 MB)
   const tooBig = join(temp, 'big.txt')
   await writeFile(tooBig, 'a'.repeat(MAX_ATTACHMENT_FILE_BYTES + 1))
-  await assert.rejects(looseSnapshot([tooBig]))
+  await assert.rejects(looseSnapshot([tooBig]), /4 (ميجابايت|MB)/)
 
-  // Total limit (1 MB) across multiple valid files
+  // Total limit (8 MB) across multiple valid files
   const chunkSize = Math.floor(MAX_ATTACHMENT_TOTAL_BYTES / 2) - 1024
   const c1 = join(temp, 'c1.txt')
   const c2 = join(temp, 'c2.txt')
@@ -189,7 +189,7 @@ test('looseSnapshot reads UTF-8 files, deduplicates basenames, and enforces secu
   await writeFile(c3, 'z'.repeat(10_000))
   const okTwo = await looseSnapshot([c1, c2])
   assert.equal(okTwo.bytes, chunkSize * 2)
-  await assert.rejects(looseSnapshot([c1, c2, c3]))
+  await assert.rejects(looseSnapshot([c1, c2, c3]), /8 (ميجابايت|MB)/)
 })
 test(
   'looseSnapshot extracts text from rtf documents on macOS',

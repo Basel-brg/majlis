@@ -48,6 +48,13 @@ export const storedImageSchema = z.object({
 export const chatKindSchema = z.enum(['council', 'group'])
 export const groupOrderSchema = z.enum(['rotate', 'fixed'])
 export const groupModeSchema = z.enum(['sequential', 'parallel'])
+export const workspaceModeSchema = z.enum(['readonly', 'readwrite'])
+export const workspaceConfigSchema = z.object({
+  key: uuid.optional(),
+  root: z.string().trim().min(1).max(4096),
+  name: z.string().trim().min(1).max(255),
+  mode: workspaceModeSchema,
+})
 export const groupRolesSchema = z.partialRecord(member, z.string().trim().max(MAX_ROLE_CHARS))
 const reply = z
   .object({
@@ -86,6 +93,7 @@ export const chatSchema = z
     groupRoles: groupRolesSchema.optional(),
     rolesVersion: time.int().optional(),
     pins: z.array(pinnedMessageSchema).max(MAX_PINS).optional(),
+    workspace: workspaceConfigSchema.optional(),
     skill: groupSkillSchema.optional(),
     skillVersion: time.int().optional(),
     sessions: z.partialRecord(member, sessionStateSchema).optional(),

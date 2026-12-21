@@ -57,7 +57,7 @@ function validateText(text: string) {
       ),
     )
   if (Buffer.byteLength(text) > MAX_ATTACHMENT_FILE_BYTES)
-    throw Error(tr('الملف أكبر من 512 كيلوبايت', 'File exceeds 512 KB'))
+    throw Error(tr('الملف أكبر من 4 ميجابايت', 'File exceeds 4 MB'))
   return text
 }
 async function readRegularFile(p: string): Promise<string> {
@@ -65,9 +65,7 @@ async function readRegularFile(p: string): Promise<string> {
   try {
     const st = await h.stat()
     if (!st.isFile() || st.nlink !== 1 || st.size > MAX_ATTACHMENT_FILE_BYTES)
-      throw Error(
-        tr('يلزم ملف نصي عادي لا يتجاوز 512 كيلوبايت', 'A regular text file up to 512 KB is required'),
-      )
+      throw Error(tr('يلزم ملف نصي عادي لا يتجاوز 4 ميجابايت', 'A regular text file up to 4 MB is required'))
     const buf = Buffer.alloc(MAX_ATTACHMENT_FILE_BYTES + 1)
     const { bytesRead } = await h.read(buf, 0, buf.length, 0)
     if (bytesRead !== st.size) throw Error(tr('تغيّر الملف أثناء القراءة', 'File changed while reading'))
@@ -91,7 +89,7 @@ function extractCommand(bin: string, args: string[], timeout: number, failMessag
       (err, stdout) => {
         if (err) {
           const tooLarge = 'code' in err && err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-          reject(Error(tooLarge ? tr('الملف أكبر من 512 كيلوبايت', 'File exceeds 512 KB') : failMessage))
+          reject(Error(tooLarge ? tr('الملف أكبر من 4 ميجابايت', 'File exceeds 4 MB') : failMessage))
           return
         }
         resolve(stdout)
@@ -222,7 +220,7 @@ export async function snapshot(p: Project, paths: string[]): Promise<Snapshot> {
     const text = await file(p.root, path)
     bytes += Buffer.byteLength(text)
     if (bytes > MAX_ATTACHMENT_TOTAL_BYTES)
-      throw Error(tr('إجمالي الملفات يتجاوز 1 ميجابايت', 'Total file size exceeds 1 MB'))
+      throw Error(tr('إجمالي الملفات يتجاوز 8 ميجابايت', 'Total file size exceeds 8 MB'))
     files.push({ path, text })
   }
   return {
@@ -300,7 +298,7 @@ export async function looseSnapshot(rawPaths: string[]): Promise<Snapshot> {
     }
     bytes += Buffer.byteLength(text)
     if (bytes > MAX_ATTACHMENT_TOTAL_BYTES)
-      throw Error(tr('إجمالي الملفات يتجاوز 1 ميجابايت', 'Total file size exceeds 1 MB'))
+      throw Error(tr('إجمالي الملفات يتجاوز 8 ميجابايت', 'Total file size exceeds 8 MB'))
     files.push({ path: uniqueName(name, used), text })
   }
   return {

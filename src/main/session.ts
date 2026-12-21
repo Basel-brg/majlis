@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { Chat, Reply, Id, Snapshot, GroupRoles, ImageMime } from '../types'
+import type { Chat, Reply, Id, Snapshot, GroupRoles, ImageMime, WorkspaceMode } from '../types'
 import {
   good,
   prompt,
@@ -26,7 +26,13 @@ function hasAnyRole(roles?: GroupRoles): boolean {
   return Object.values(roles).some((value) => Boolean(value?.trim()))
 }
 type SessionImage = { path: string; mime: ImageMime; base64: string; name: string }
-type SessionOptions = { persist?: boolean; resumeId?: string; cwd?: string; images?: SessionImage[] }
+type SessionOptions = {
+  persist?: boolean
+  resumeId?: string
+  cwd?: string
+  images?: SessionImage[]
+  workspace?: { root: string; mode: WorkspaceMode }
+}
 export function session(
   jobs: Map<Id, AbortController>,
   publish: (chat: Chat, running: boolean, save: boolean) => void,
@@ -80,6 +86,7 @@ export function session(
       : ''
     const turn = lastOf(chat.turns)
     const config = turn.config
+    const workspaceOpt = chat.workspace ? { root: chat.workspace.root, mode: chat.workspace.mode } : undefined
     turn.notice = undefined
     const make = (id: Id): Reply => ({ id, start: Date.now(), busy: true, answer: '' })
     async function answer(
@@ -166,9 +173,13 @@ export function session(
             resumeId: existing?.id,
             cwd: groupCwd,
             ...(turnImages ? { images: turnImages } : {}),
+            ...(workspaceOpt ? { workspace: workspaceOpt } : {}),
           }
-        : turnImages
-          ? { images: turnImages }
+        : turnImages || workspaceOpt
+          ? {
+              ...(turnImages ? { images: turnImages } : {}),
+              ...(workspaceOpt ? { workspace: workspaceOpt } : {}),
+            }
           : undefined
       let fellBack = false
       let res = await answer(
@@ -204,9 +215,17 @@ export function session(
           }),
           false,
           persist
-            ? { persist: true, cwd: groupCwd, ...(turnImages ? { images: turnImages } : {}) }
-            : turnImages
-              ? { images: turnImages }
+            ? {
+                persist: true,
+                cwd: groupCwd,
+                ...(turnImages ? { images: turnImages } : {}),
+                ...(workspaceOpt ? { workspace: workspaceOpt } : {}),
+              }
+            : turnImages || workspaceOpt
+              ? {
+                  ...(turnImages ? { images: turnImages } : {}),
+                  ...(workspaceOpt ? { workspace: workspaceOpt } : {}),
+                }
               : undefined,
           attached,
         )
@@ -376,11 +395,14 @@ export function session(
       turn.stages.push(rs)
       emit(chat)
       const turnImages = op === 'new' && index === 0 && images?.length ? images : undefined
-      await Promise.all(
-        rs.map((r) =>
-          answer(r, prompt(chat, r.id, index), false, turnImages ? { images: turnImages } : undefined),
-        ),
-      )
+      const stageOpt: SessionOptions | undefined =
+        turnImages || workspaceOpt
+          ? {
+              ...(turnImages ? { images: turnImages } : {}),
+              ...(workspaceOpt ? { workspace: workspaceOpt } : {}),
+            }
+          : undefined
+      await Promise.all(rs.map((r) => answer(r, prompt(chat, r.id, index), false, stageOpt)))
     }
     if (op === 'retry') {
       const last = lastOf(turn.stages)
@@ -389,7 +411,12 @@ export function session(
       const fresh = make(r.id)
       last[last.indexOf(r)] = fresh
       emit(chat)
-      await answer(fresh, prompt(chat, r.id, turn.stages.length - 1))
+      await answer(
+        fresh,
+        prompt(chat, r.id, turn.stages.length - 1),
+        false,
+        workspaceOpt ? { workspace: workspaceOpt } : undefined,
+      )
       if (fresh.error && !r.error) {
         last[last.indexOf(fresh)] = r
         turn.notice = tr('تعذّرت الإعادة. احتفظنا بالرد السابق.', 'Retry failed. The previous reply was kept.')

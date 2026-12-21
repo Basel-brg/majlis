@@ -9,7 +9,7 @@ import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import type { Choice, Id, ImageMime, UsageMap } from '../types'
+import type { Choice, Id, ImageMime, UsageMap, WorkspaceMode } from '../types'
 import {
   DEFAULT_RUN_TIMEOUT_MS,
   STATUS_TIMEOUT_MS,
@@ -256,6 +256,7 @@ export type RunSession = {
   cwd?: string
   images?: RunImage[]
   agyImageDir?: string
+  workspace?: { root: string; mode: WorkspaceMode }
 }
 const IMAGE_EXT: Record<ImageMime, string> = {
   'image/png': '.png',
@@ -282,6 +283,37 @@ const codexResume = [
   'sandbox_mode="read-only"',
   '--json',
 ]
+function stripFlagPairs(list: readonly string[], pairs: readonly (readonly [string, string])[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < list.length; i++) {
+    const cur = list[i]
+    const next = list[i + 1]
+    if (cur !== undefined && next !== undefined && pairs.some(([f, v]) => f === cur && v === next)) {
+      i++
+      continue
+    }
+    if (cur !== undefined) out.push(cur)
+  }
+  return out
+}
+function replaceFlagPair(
+  list: readonly string[],
+  from: readonly [string, string],
+  to: readonly string[],
+): string[] {
+  const out: string[] = []
+  for (let i = 0; i < list.length; i++) {
+    const cur = list[i]
+    const next = list[i + 1]
+    if (cur === from[0] && next === from[1]) {
+      out.push(...to)
+      i++
+      continue
+    }
+    if (cur !== undefined) out.push(cur)
+  }
+  return out
+}
 export function argumentsFor(id: Id, { model, effort }: Choice, session?: RunSession) {
   const flags: string[] = []
   if (id === 'agy') flags.push('--model', model + '-' + effort)
@@ -292,42 +324,113 @@ export function argumentsFor(id: Id, { model, effort }: Choice, session?: RunSes
       else flags.push('--effort', effort)
     }
   }
+  const ws = session?.workspace
   const hasImages = (session?.images?.length ?? 0) > 0
   const codexImages =
     hasImages && id === 'codex' ? (session?.images ?? []).flatMap((img) => ['-i', img.path]) : []
   const claudeInput = hasImages && id === 'claude' ? ['--input-format', 'stream-json'] : []
-  const agyImageFlags =
-    id === 'agy' && session?.agyImageDir
-      ? [
-          '--add-dir',
-          session.agyImageDir,
-          '--settings',
-          JSON.stringify({ permissions: { allow: [`read_file(${session.agyImageDir})`] } }),
-        ]
-      : []
+  const claudeBase = (base: readonly string[]) => {
+    if (!ws) return [...base]
+    return replaceFlagPair(
+      base,
+      ['--tools', ''],
+      ws.mode === 'readwrite'
+        ? ['--tools', 'Read,Glob,Grep,Edit,Write', '--permission-mode', 'acceptEdits']
+        : ['--tools', 'Read,Glob,Grep'],
+    )
+  }
+  const codexBase = (base: readonly string[], isResume: boolean) => {
+    if (!ws) return [...base]
+    const unlocked = stripFlagPairs(base, [
+      ['--disable', 'shell_tool'],
+      ['--disable', 'unified_exec'],
+    ])
+    if (ws.mode === 'readonly') return unlocked
+    return isResume
+      ? replaceFlagPair(
+          unlocked,
+          ['-c', 'sandbox_mode="read-only"'],
+          ['-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"'],
+        )
+      : replaceFlagPair(unlocked, ['--sandbox', 'read-only'], ['--sandbox', 'workspace-write', '--full-auto'])
+  }
+  const agyBase =
+    id === 'agy' && ws?.mode === 'readwrite'
+      ? replaceFlagPair(args.agy, ['--mode', 'default'], ['--mode', 'accept-edits'])
+      : args.agy
+  const agyExtraFlags =
+    id !== 'agy'
+      ? []
+      : ws
+        ? [
+            '--add-dir',
+            ws.root,
+            ...(session?.agyImageDir ? ['--add-dir', session.agyImageDir] : []),
+            ...(ws.mode === 'readonly'
+              ? [
+                  '--settings',
+                  JSON.stringify({
+                    permissions: {
+                      allow: [
+                        `read_file(${ws.root})`,
+                        'grep_search',
+                        'find_by_name',
+                        'list_dir',
+                        ...(session?.agyImageDir ? [`read_file(${session.agyImageDir})`] : []),
+                      ],
+                    },
+                  }),
+                ]
+              : session?.agyImageDir
+                ? [
+                    '--settings',
+                    JSON.stringify({ permissions: { allow: [`read_file(${session.agyImageDir})`] } }),
+                  ]
+                : []),
+          ]
+        : session?.agyImageDir
+          ? [
+              '--add-dir',
+              session.agyImageDir,
+              '--settings',
+              JSON.stringify({ permissions: { allow: [`read_file(${session.agyImageDir})`] } }),
+            ]
+          : []
   const resumeId = session?.resumeId !== undefined ? sessionIdSchema.parse(session.resumeId) : undefined
   if (resumeId !== undefined) {
-    if (id === 'codex') return [...codexResume, ...flags, ...codexImages, resumeId, '-']
+    if (id === 'codex') return [...codexBase(codexResume, true), ...flags, ...codexImages, resumeId, '-']
     if (id === 'claude')
       return [
-        ...args.claude.filter((a) => a !== '--no-session-persistence'),
+        ...claudeBase(args.claude.filter((a) => a !== '--no-session-persistence')),
         ...claudeInput,
         '--resume',
         resumeId,
         ...flags,
       ]
-    return [...args.agy, ...agyImageFlags, '--resume', resumeId, ...flags]
+    return [...agyBase, ...agyExtraFlags, '--resume', resumeId, ...flags]
   }
   if (session?.persist) {
     if (id === 'codex')
-      return [...args.codex.slice(0, -1).filter((a) => a !== '--ephemeral'), ...flags, ...codexImages, '-']
+      return [
+        ...codexBase(
+          args.codex.slice(0, -1).filter((a) => a !== '--ephemeral'),
+          false,
+        ),
+        ...flags,
+        ...codexImages,
+        '-',
+      ]
     if (id === 'claude')
-      return [...args.claude.filter((a) => a !== '--no-session-persistence'), ...claudeInput, ...flags]
-    return [...args.agy, ...agyImageFlags, ...flags]
+      return [
+        ...claudeBase(args.claude.filter((a) => a !== '--no-session-persistence')),
+        ...claudeInput,
+        ...flags,
+      ]
+    return [...agyBase, ...agyExtraFlags, ...flags]
   }
-  if (id === 'codex') return [...args.codex.slice(0, -1), ...flags, ...codexImages, '-']
-  if (id === 'claude') return [...args.claude, ...claudeInput, ...flags]
-  return [...args.agy, ...agyImageFlags, ...flags]
+  if (id === 'codex') return [...codexBase(args.codex.slice(0, -1), false), ...flags, ...codexImages, '-']
+  if (id === 'claude') return [...claudeBase(args.claude), ...claudeInput, ...flags]
+  return [...agyBase, ...agyExtraFlags, ...flags]
 }
 export async function run(
   id: Id,
@@ -342,9 +445,10 @@ export async function run(
   const { bin } = await discover(id)
   if (!bin) throw Error(tr('تعذّر العثور على الأداة', 'Could not find the CLI tool'))
   signal.throwIfAborted()
+  const workspaceRoot = session?.workspace?.root
   const persistentCwd = session?.cwd
-  const cwd = persistentCwd ?? (await mkdtemp(join(tmpdir(), 'majlis-')))
-  if (persistentCwd) await mkdir(persistentCwd, { recursive: true, mode: 0o700 })
+  const cwd = workspaceRoot ?? persistentCwd ?? (await mkdtemp(join(tmpdir(), 'majlis-')))
+  if (!workspaceRoot && persistentCwd) await mkdir(persistentCwd, { recursive: true, mode: 0o700 })
   let agyImageDir: string | undefined
   const stagedAgyImages: { name: string; path: string }[] = []
   try {
@@ -459,7 +563,7 @@ export async function run(
       signal.removeEventListener('abort', stop)
     }
   } finally {
-    if (!persistentCwd) await rm(cwd, { recursive: true, force: true })
+    if (!workspaceRoot && !persistentCwd) await rm(cwd, { recursive: true, force: true })
     if (agyImageDir) await rm(agyImageDir, { recursive: true, force: true })
   }
 }

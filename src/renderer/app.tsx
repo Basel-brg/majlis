@@ -1,7 +1,7 @@
 import { CouncilSetup, getModes } from './CouncilSetup'
 import { textDir } from '../direction.ts'
 import { AgreementMap } from './AgreementMap'
-import { GroupChat } from './GroupChat'
+import { GroupChat, WorkspaceBar } from './GroupChat'
 import { Templates, getTemplates } from './Templates'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -21,6 +21,7 @@ import type {
   Quote,
   Reply,
   Snapshot,
+  WorkspaceConfig,
 } from '../types'
 import './style.css'
 import ProjectPanel, { errorText, type Selection } from './ProjectPanel'
@@ -60,6 +61,7 @@ function App() {
 
   const [selection, save] = useState<Selection>(),
     [looseSnap, setLooseSnap] = useState<Snapshot>(),
+    [workspace, setWorkspace] = useState<WorkspaceConfig | undefined>(undefined),
     [images, setImages] = useState<ImageAttachment[]>([]),
     [panel, open] = useState<'files' | 'plan' | 'diff'>(),
     [reviews, update] = useState<Review[]>([])
@@ -106,6 +108,7 @@ function App() {
       setConfig(last)
     save(undefined)
     setLooseSnap(undefined)
+    setWorkspace(c.workspace)
     setImages([])
     update([])
     reload((v) => v + 1)
@@ -155,6 +158,7 @@ function App() {
       if (c.groupOrder) setGroupOrder(c.groupOrder)
       if (c.groupMode) setGroupMode(c.groupMode)
       if (c.groupRoles) setGroupRoles(c.groupRoles)
+      setWorkspace(c.workspace)
       if (c.skill) setGroupSkill(c.skill)
       choose(c.turns.length - 1)
       setBusy(running)
@@ -280,6 +284,8 @@ function App() {
   function send() {
     if (!draft.trim() || busy || !config?.active.length) return
     const imageIds = images.length > 0 ? images.map((i) => i.id) : undefined
+    const workspacePayload = workspace ? { key: workspace.key ?? chat.id, mode: workspace.mode } : undefined
+    const clearWorkspace = Boolean(chat.id && chat.workspace && !workspace)
     command(async () => {
       if (isGroup) {
         await api.send(chat.id, draft, c, attachment, chat.temporary, {
@@ -287,6 +293,8 @@ function App() {
           groupOrder,
           groupMode,
           groupRoles,
+          workspace: workspacePayload,
+          clearWorkspace,
           skill: groupSkill,
           clearSkill: Boolean(chat.id && chat.skill && !groupSkill),
           quote,
@@ -295,7 +303,10 @@ function App() {
         setQuote(undefined)
         setImages([])
       } else {
-        await api.send(chat.id, draft, c, attachment, chat.temporary)
+        await api.send(chat.id, draft, c, attachment, chat.temporary, {
+          workspace: workspacePayload,
+          clearWorkspace,
+        })
       }
       edit('')
     })
@@ -489,6 +500,16 @@ function App() {
           save={(v) => {
             setLooseSnap(undefined)
             save(v)
+          }}
+          activeWorkspace={workspace}
+          onLinkWorkspace={(project) => {
+            setWorkspace({
+              key: project.key,
+              root: project.root,
+              name: project.root.split('/').pop() || project.root,
+              mode: 'readonly',
+            })
+            open(undefined)
           }}
           reviews={reviews}
           update={(r) => update((prev) => [r, ...prev.filter((x) => x.key !== r.key)])}
@@ -751,6 +772,9 @@ function App() {
             onPin={(item) => void togglePin(item)}
             onAttachSnapshot={(next) => setLooseSnap(next)}
             onClearSnapshot={clearSnapshot}
+            workspace={workspace}
+            onWorkspaceModeChange={(mode) => setWorkspace((prev) => (prev ? { ...prev, mode } : prev))}
+            onClearWorkspace={() => setWorkspace(undefined)}
             onError={error}
           />
         ) : (
@@ -959,6 +983,14 @@ function App() {
               </div>
             ) : null}
             <div className="compose">
+              {workspace && (
+                <WorkspaceBar
+                  workspace={workspace}
+                  busy={busy}
+                  onModeChange={(mode) => setWorkspace((prev) => (prev ? { ...prev, mode } : prev))}
+                  onClear={() => setWorkspace(undefined)}
+                />
+              )}
               <textarea
                 dir={textDir(draft)}
                 maxLength={MAX_MESSAGE_CHARS}
